@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Upload music · dtiberiusk</title>
+  <link rel="stylesheet" href="../../style.css">
+  <style>
+    /* Keeps the site's framed, no-scroll layout; the song list scrolls inside it. */
+    .upload-app {
+      flex: 1 1 0;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(16rem, 24rem) 1fr;
+      gap: 1.5rem;
+      margin: 0.75rem 0;
+    }
+    .form { overflow: auto; padding-right: 0.5rem; display: flex; flex-direction: column; gap: 0.75rem; }
+
+    label.field { display: flex; flex-direction: column; gap: 0.25rem; font-weight: 600; }
+    label.field .small { font-weight: 400; }
+    input[type=text], button {
+      font: inherit;
+      color: #1a2a5e;
+      background: #f7f4e6;
+      border: 0.15rem solid #1a2a5e;
+      padding: 0.45em 0.6em;
+    }
+    input[type=text]:invalid.touched { border-color: #a12a2a; }
+    button { cursor: pointer; font-weight: 600; }
+    button:hover { background: #fff; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button.primary { background: #1a2a5e; color: #EDE8D0; width: 100%; padding: 0.6em; font-size: 1.1rem; }
+    button.primary:hover { background: #26397a; }
+
+    #drop {
+      border: 0.15rem dashed #1a2a5e;
+      padding: 1.75rem 1rem;
+      text-align: center;
+      cursor: pointer;
+    }
+    #drop.hot { background: #fff; }
+    .small { font-size: 0.85rem; opacity: 0.8; }
+    #msg { min-height: 1.4em; font-weight: 600; margin: 0; }
+
+    .list {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      border: 0.15rem solid #1a2a5e;
+      background: #f7f4e6;
+    }
+    .list-head {
+      display: flex; align-items: center; gap: 1rem;
+      padding: 0.5rem 0.75rem; border-bottom: 0.15rem solid #1a2a5e; font-weight: 700;
+    }
+    .list-head .spacer { flex: 1; }
+    .list-head button { font-size: 0.8rem; padding: 0.2em 0.6em; }
+    #songs { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+    #songs li {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.45rem 0.75rem;
+      border-bottom: 1px solid #d9d3b8;
+      font-size: 0.9rem;
+    }
+    #songs .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #songs .state { font-size: 0.8rem; text-align: right; min-width: 6rem; }
+    #songs .bar { grid-column: 1 / -1; height: 0.25rem; background: #e2dcc0; }
+    #songs .bar div { height: 100%; width: 0; background: #1a2a5e; transition: width 0.15s; }
+    #songs li.done .state { font-weight: 700; }
+    #songs li.error .state { color: #a12a2a; font-weight: 700; }
+    #songs li button { padding: 0 0.45em; }
+    .empty { padding: 1rem; opacity: 0.7; }
+    [hidden] { display: none !important; }
+
+    footer a { color: #1a2a5e; font-weight: 600; }
+
+    @media (max-width: 50rem) {
+      .upload-app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; overflow: auto; }
+      .form { overflow: visible; }
+      .list { min-height: 14rem; }
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <div class="titles">
+      <h1>Upload music</h1>
+      <h2>Drop in mp3s, say whose they are, and they show up in the player</h2>
+    </div>
+  </header>
+
+  <main class="upload-app">
+    <section class="form">
+      <label class="field">Artist
+        <input type="text" id="artist" list="artistList" required autocomplete="off" placeholder="Required">
+      </label>
+      <label class="field">Album <span class="small">optional; leave blank for loose songs</span>
+        <input type="text" id="album" list="albumList" autocomplete="off" placeholder="Optional">
+      </label>
+      <datalist id="artistList"></datalist>
+      <datalist id="albumList"></datalist>
+
+      <div id="drop">Drop mp3s here or click to choose<br><span class="small">MP3 only, up to 100 MB each</span></div>
+      <input type="file" id="file" multiple hidden accept=".mp3,audio/mpeg">
+
+      <button id="uploadBtn" class="primary" disabled>Upload</button>
+      <p id="msg"></p>
+    </section>
+
+    <section class="list">
+      <div class="list-head">
+        <span id="listTitle">Songs</span>
+        <span class="spacer"></span>
+        <button id="clearBtn" hidden>Clear finished</button>
+      </div>
+      <ul id="songs"></ul>
+      <div class="empty" id="empty">No songs yet.</div>
+    </section>
+  </main>
+
+  <footer>
+    <a href="../">Music player</a>
+    <a href="../../index.html">Home</a>
+  </footer>
+
+  <script>
+  (function () {
+    const LIST = '/music/files/';            // Caddy's JSON folder listing of the music drive
+    const API = '/music/api/upload';
+    const MAX = 100 * 1024 * 1024;
+
+    const $ = id => document.getElementById(id);
+    const msg = t => { $('msg').textContent = t; };
+    let items = [];                          // { file, state: 'waiting'|'uploading'|'done'|'error', note, li }
+    let busy = false;
+    let artists = [];
+
+    const fmtSize = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+
+    // ---------- suggest artists and albums that are already in the library ----------
+    async function folders(path) {
+      try {
+        const r = await fetch(LIST + path, { headers: { Accept: 'application/json' } });
+        if (!r.ok) return [];
+        const list = await r.json();
+        return list.filter(f => f.is_dir).map(f => f.name.replace(/\/$/, ''))
+                   .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+      } catch (e) { return []; }
+    }
+    function fill(datalist, names) {
+      $(datalist).replaceChildren(...names.map(n => { const o = document.createElement('option'); o.value = n; return o; }));
+    }
+    folders('').then(list => { artists = list; fill('artistList', list); });
+
+    let albumTimer;
+    $('artist').addEventListener('input', () => {
+      clearTimeout(albumTimer);
+      albumTimer = setTimeout(async () => {
+        const typed = $('artist').value.trim().toLowerCase();
+        const match = artists.find(a => a.toLowerCase() === typed);
+        fill('albumList', match ? await folders(encodeURIComponent(match) + '/') : []);
+      }, 250);
+      update();
+    });
+    $('artist').addEventListener('blur', () => $('artist').classList.add('touched'));
+
+    // ---------- the song list ----------
+    function addFiles(list) {
+      let skipped = 0;
+      for (const f of list) {
+        const isMp3 = /\.mp3$/i.test(f.name);
+        if (!isMp3) { skipped++; continue; }
+        if (items.some(it => it.file.name === f.name && it.file.size === f.size && it.state !== 'done')) continue;
+        const it = { file: f, state: 'waiting', note: fmtSize(f.size) };
+        if (f.size > MAX) { it.state = 'error'; it.note = 'Over 100 MB'; }
+        items.push(it);
+      }
+      msg(skipped ? `Skipped ${skipped} file${skipped > 1 ? 's' : ''} that ${skipped > 1 ? "aren't" : "isn't"} mp3.` : '');
+      draw();
+    }
+
+    function draw() {
+      $('songs').replaceChildren(...items.map((it, i) => {
+        const li = document.createElement('li');
+        li.className = it.state;
+        const name = document.createElement('span');
+        name.className = 'name'; name.textContent = it.file.name; name.title = it.file.name;
+        const state = document.createElement('span');
+        state.className = 'state';
+        state.textContent = it.state === 'done' ? '✓ ' + it.note : it.note;
+        const x = document.createElement('button');
+        x.textContent = '×'; x.title = 'Remove';
+        x.disabled = it.state === 'uploading';
+        x.onclick = () => { items.splice(i, 1); draw(); };
+        const bar = document.createElement('div');
+        bar.className = 'bar'; bar.hidden = it.state !== 'uploading';
+        bar.append(document.createElement('div'));
+        li.append(name, state, x, bar);
+        it.li = li;
+        return li;
+      }));
+      $('empty').hidden = items.length > 0;
+      $('clearBtn').hidden = !items.some(it => it.state === 'done' || it.state === 'error');
+      const n = items.length;
+      $('listTitle').textContent = n ? `${n} song${n > 1 ? 's' : ''}` : 'Songs';
+      update();
+    }
+
+    function update() {
+      const waiting = items.filter(it => it.state === 'waiting').length;
+      $('uploadBtn').disabled = busy || !waiting;
+      $('uploadBtn').textContent = busy ? 'Uploading…' : waiting ? `Upload ${waiting} song${waiting > 1 ? 's' : ''}` : 'Upload';
+    }
+
+    $('clearBtn').onclick = () => { items = items.filter(it => it.state !== 'done' && it.state !== 'error'); draw(); };
+
+    // ---------- uploading, one song at a time ----------
+    function send(it, artist, album) {
+      return new Promise(resolve => {
+        const form = new FormData();
+        form.append('artist', artist);
+        if (album) form.append('album', album);
+        form.append('file', it.file, it.file.name);
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', API);
+        xhr.upload.onprogress = e => {
+          if (!e.lengthComputable || !it.li) return;
+          const pct = Math.round(e.loaded / e.total * 100);
+          it.li.querySelector('.bar div').style.width = pct + '%';
+          it.li.querySelector('.state').textContent = pct < 100 ? pct + '%' : 'Saving…';
+        };
+        xhr.onload = () => {
+          let d = null;
+          try { d = JSON.parse(xhr.responseText); } catch (e) {}
+          if (d && d.ok) resolve({ ok: true, note: d.path });
+          else if (xhr.status === 401) resolve({ ok: false, note: 'Not signed in' });
+          else resolve({ ok: false, note: (d && d.error) || `Server error (${xhr.status})` });
+        };
+        xhr.onerror = () => resolve({ ok: false, note: "Couldn't reach the server" });
+        xhr.send(form);
+      });
+    }
+
+    $('uploadBtn').onclick = async () => {
+      const artist = $('artist').value.trim();
+      const album = $('album').value.trim();
+      if (!artist) {
+        $('artist').classList.add('touched');
+        $('artist').focus();
+        msg('Type an artist name first.');
+        return;
+      }
+      busy = true; msg(''); update();
+      $('artist').disabled = $('album').disabled = true;
+
+      let good = 0, bad = 0;
+      for (const it of items) {
+        if (it.state !== 'waiting') continue;
+        it.state = 'uploading'; it.note = '0%'; draw();
+        const r = await send(it, artist, album);
+        it.state = r.ok ? 'done' : 'error';
+        it.note = r.ok ? 'Uploaded' : r.note;
+        if (r.ok) good++; else bad++;
+        draw();
+      }
+
+      busy = false;
+      $('artist').disabled = $('album').disabled = false;
+      update();
+      msg(bad ? `${good} uploaded, ${bad} didn't make it (see the list).`
+              : `Done: ${good} song${good === 1 ? '' : 's'} added to ${artist}${album ? ' / ' + album : ''}.`);
+      if (good) folders('').then(list => { artists = list; fill('artistList', list); });
+    };
+
+    // ---------- picking and dropping files ----------
+    const drop = $('drop');
+    drop.onclick = () => $('file').click();
+    $('file').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+    document.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('hot'); });
+    document.addEventListener('dragleave', e => { if (!e.relatedTarget) drop.classList.remove('hot'); });
+    document.addEventListener('drop', e => {
+      e.preventDefault(); drop.classList.remove('hot');
+      if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+    });
+    window.addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
+
+    draw();
+  })();
+  </script>
+</body>
+</html>
