@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Brothel Trainer - Final</title>
+<style>
+  :root { --bg:#0f0f1a; --card:#1a1a2e; --accent:#e94560; --accent2:#0f3460; --text:#eee; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); padding:8px; max-width:500px; margin:0 auto; }
+  h1 { text-align:center; color:var(--accent); font-size:1.35em; margin:8px 0; }
+  .warning { background:#3f1515; border:1px solid var(--accent); padding:10px; border-radius:8px; text-align:center; margin-bottom:10px; font-size:0.82em; }
+  .top-bar { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; background:var(--card); padding:8px; border-radius:10px; margin-bottom:10px; font-size:0.85em; text-align:center; }
+  .top-bar strong { display:block; font-size:1.1em; }
+  .tabs { display:flex; gap:5px; margin-bottom:10px; overflow-x:auto; }
+  .tab { flex:1; padding:9px 4px; background:var(--card); border:none; color:var(--text); border-radius:8px; font-size:0.8em; min-width:60px; }
+  .tab.active { background:var(--accent); }
+  .girl-card { background:var(--card); border-radius:10px; padding:10px; margin-bottom:8px; border-left:4px solid var(--accent); }
+  .girl-name { font-size:1.1em; font-weight:bold; }
+  .body-stats, .meta { font-size:0.78em; color:#ccc; margin:4px 0; }
+  .stats-grid { display:grid; grid-template-columns:1fr 1fr; gap:3px 8px; font-size:0.8em; }
+  .bar { height:4px; background:#333; border-radius:2px; }
+  .bar-fill { height:100%; background:var(--accent); }
+  .actions { display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:6px; }
+  button { padding:9px 5px; font-size:0.82em; background:var(--accent); color:white; border:none; border-radius:7px; min-height:38px; }
+  button:disabled { background:#444; color:#888; }
+  button.secondary { background:var(--accent2); }
+  .log { background:#111122; padding:8px; border-radius:8px; max-height:120px; overflow-y:auto; font-size:0.75em; margin-top:8px; }
+  .gender-tag { font-size:0.7em; background:#333; padding:1px 5px; border-radius:4px; margin-left:4px; }
+</style>
+</head>
+<body>
+<h1>Brothel Trainer</h1>
+<div class="warning">🔞 Adults Only (18+). Fictional management sim with body modification & gender transformation. All characters are adults.</div>
+
+<div class="top-bar">
+  <div>💰 Cash<br><strong id="cash">1800</strong></div>
+  <div>📅 Day<br><strong id="day">1</strong></div>
+  <div>⭐ Rep<br><strong id="rep">45</strong></div>
+</div>
+
+<div class="tabs">
+  <button class="tab active" onclick="showTab('girls', this)">Girls</button>
+  <button class="tab" onclick="showTab('train', this)">Train</button>
+  <button class="tab" onclick="showTab('surgery', this)">Surgery</button>
+  <button class="tab" onclick="showTab('clients', this)">Clients</button>
+  <button class="tab" onclick="showTab('events', this)">Events</button>
+  <button class="tab" onclick="showTab('upgrades', this)">Upgrades</button>
+  <button class="tab" onclick="showTab('menu', this)">Menu</button>
+</div>
+
+<div id="content"></div>
+<div class="log" id="log"></div>
+
+<script>
+let game = {
+  cash: 1800, day: 1, rep: 45, marketing: 0, rooms: 0, security: 0,
+  girls: [
+    { id:1, name:"Lila", age:23, gender:"F", beauty:58, skill:32, technique:30, endurance:40, mood:70, exp:0, level:1, stamina:85, trait:"Eager",
+      breasts:45, ass:40, waist:50, hips:48, height:165, recovery:0, specialization:"None" },
+    { id:2, name:"Mira", age:25, gender:"F", beauty:65, skill:45, technique:40, endurance:35, mood:60, exp:0, level:1, stamina:75, trait:"Confident",
+      breasts:60, ass:55, waist:42, hips:58, height:170, recovery:0, specialization:"None" },
+    { id:3, name:"Alex", age:22, gender:"M", beauty:40, skill:20, technique:15, endurance:55, mood:65, exp:0, level:1, stamina:90, trait:"Resistant",
+      breasts:10, ass:30, waist:70, hips:35, height:178, recovery:0, specialization:"None" },
+    { id:4, name:"Riley", age:24, gender:"TF", beauty:62, skill:38, technique:35, endurance:42, mood:75, exp:0, level:1, stamina:80, trait:"Eager",
+      breasts:50, ass:48, waist:48, hips:52, height:168, recovery:0, specialization:"None" }
+  ],
+  log: [], pendingEvent: null
+};
+
+const surgeries = [
+  { id:"breasts_up", name:"Breast Augmentation", cost:400, change:12, stat:"breasts" },
+  { id:"breasts_down", name:"Breast Reduction", cost:350, change:-10, stat:"breasts" },
+  { id:"ass_up", name:"Butt Augmentation", cost:380, change:10, stat:"ass" },
+  { id:"waist", name:"Waist Narrowing", cost:450, change:-8, stat:"waist" },
+  { id:"hips", name:"Hip Widening", cost:420, change:9, stat:"hips" },
+  { id:"feminize", name:"Feminization Surgery", cost:800, change:15, stat:"breasts", special:"feminize" },
+  { id:"face", name:"Facial Feminization", cost:650, change:8, stat:"beauty" },
+  { id:"height_down", name:"Height Reduction", cost:700, change:-4, stat:"height" }
+];
+
+const specializations = ["None", "Oral Specialist", "Performance", "Companion", "Anal Expert", "Service"];
+
+const clientTypes = [
+  { name:"Regular", req:0, mult:1.0, stamina:20 },
+  { name:"High-End", req:45, mult:1.7, stamina:25 },
+  { name:"Demanding", req:40, mult:1.5, stamina:28 },
+  { name:"VIP", req:65, mult:2.4, stamina:35 },
+  { name:"Fetish", req:35, mult:1.9, stamina:30 }
+];
+
+const upgrades = [
+  { id:"marketing", name:"Marketing", cost:500, effect:"Better clients", max:5 },
+  { id:"rooms", name:"Luxury Rooms", cost:800, effect:"+15% earnings", max:3 },
+  { id:"security", name:"Security", cost:600, effect:"Fewer bad events", max:3 }
+];
+
+function saveGame() { localStorage.setItem("brothelV4", JSON.stringify(game)); addLog("Saved."); }
+function loadGame() {
+  const d = localStorage.getItem("brothelV4");
+  if (d) { game = JSON.parse(d); addLog("Loaded."); render("girls"); } else addLog("No save.");
+}
+function resetGame() { if (confirm("Reset all progress?")) { localStorage.removeItem("brothelV4"); location.reload(); } }
+
+function addLog(msg) {
+  game.log.unshift(`[D${game.day}] ${msg}`);
+  if (game.log.length > 16) game.log.pop();
+  const logEl = document.getElementById("log");
+  if (logEl) logEl.innerHTML = game.log.slice(0,9).map(l => `• ${l}`).join("<br>");
+}
+
+function showTab(tab, btn) {
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  render(tab);
+}
+
+function getPower(g) {
+  let body = (g.breasts + g.ass + Math.max(0, 80 - Math.abs(g.waist - 45)) + g.hips) / 45;
+  if (g.gender === "TF" || g.gender === "F") body += 5;
+  let specBonus = g.specialization !== "None" ? 8 : 0;
+  return (g.beauty * 0.32 + g.skill * 0.22 + g.technique * 0.14 + g.endurance * 0.1 + g.mood * 0.05 + body + specBonus) * (1 + (g.level - 1) * 0.1);
+}
+
+function genderLabel(g) {
+  if (g.gender === "F") return "F";
+  if (g.gender === "TF") return "TF";
+  return "M";
+}
+
+function clampStat(stat, val) {
+  if (stat === "height") return Math.max(140, Math.min(200, val));
+  if (stat === "beauty" || stat === "mood") return Math.max(0, Math.min(100, val));
+  return Math.max(5, Math.min(100, val));
+}
+
+function render(tab = "girls") {
+  document.getElementById("cash").textContent = Math.floor(game.cash);
+  document.getElementById("day").textContent = game.day;
+  document.getElementById("rep").textContent = Math.floor(game.rep);
+  const c = document.getElementById("content");
+
+  if (tab === "girls") {
+    c.innerHTML = game.girls.map(g => `
+      <div class="girl-card">
+        <div class="girl-name">${g.name} <span class="gender-tag">${genderLabel(g)}</span> (${g.age})</div>
+        <div class="meta">Lv ${g.level} | ${g.trait} | Spec: ${g.specialization}</div>
+        <div class="body-stats">B:${g.breasts} A:${g.ass} W:${g.waist} H:${g.hips} Ht:${g.height}cm ${g.recovery>0?`<span style="color:#fbbf24">Rec: ${g.recovery}d</span>`:""}</div>
+        <div class="stats-grid">
+          <div>Beauty <b>${g.beauty}</b><div class="bar"><div class="bar-fill" style="width:${g.beauty}%"></div></div></div>
+          <div>Skill <b>${g.skill}</b><div class="bar"><div class="bar-fill" style="width:${g.skill}%"></div></div></div>
+          <div>Tech <b>${g.technique}</b><div class="bar"><div class="bar-fill" style="width:${g.technique}%"></div></div></div>
+          <div>Sta <b>${g.stamina}</b><div class="bar"><div class="bar-fill" style="width:${g.stamina}%"></div></div></div>
+        </div>
+        <div style="font-size:0.78em">Power: ${Math.floor(getPower(g))}</div>
+        <div class="actions">
+          <button onclick="rest(${g.id})">Rest</button>
+          <button class="secondary" onclick="setSpec(${g.id})">Set Spec</button>
+          <button class="secondary" onclick="releaseGirl(${g.id})">Release</button>
+        </div>
+      </div>`).join("") + `<button style="width:100%;margin-top:6px" onclick="recruit()" ${game.cash<950?"disabled":""}>Recruit (950)</button>`;
+  }
+
+  else if (tab === "surgery") {
+    c.innerHTML = `<p style="font-size:0.8em;margin-bottom:6px">Surgery & feminization. Recovery blocks training/work. Feminization on males converts them to TF.</p>` +
+      game.girls.map(g => `
+        <div class="girl-card">
+          <div><b>${g.name}</b> [${genderLabel(g)}] ${g.recovery>0?`(Rec ${g.recovery}d)`:""}</div>
+          <div class="body-stats">B:${g.breasts} A:${g.ass} W:${g.waist} H:${g.hips} Ht:${g.height}</div>
+          <div class="actions">
+            ${surgeries.map(s => `
+              <button onclick="doSurgery(${g.id},'${s.id}')" 
+                ${g.recovery>0 || g.stamina<22 || game.cash < s.cost || (s.special==="feminize" && g.gender==="F") ? "disabled":""}>
+                ${s.name} (${s.cost}$)
+              </button>`).join("")}
+          </div>
+        </div>`).join("");
+  }
+
+  else if (tab === "train") {
+    c.innerHTML = game.girls.map(g => `
+      <div class="girl-card">
+        <div>${g.name} [${genderLabel(g)}] Sta:${g.stamina} ${g.recovery>0?"[Rec]":""}</div>
+        <div class="actions">
+          <button onclick="train(${g.id},'skill')" ${g.stamina<12||g.recovery>0?"disabled":""}>Skill</button>
+          <button onclick="train(${g.id},'technique')" ${g.stamina<15||g.recovery>0?"disabled":""}>Technique</button>
+          <button onclick="train(${g.id},'endurance')" ${g.stamina<18||g.recovery>0?"disabled":""}>Endurance</button>
+          <button onclick="train(${g.id},'beauty')" ${g.stamina<10||game.cash<60||g.recovery>0?"disabled":""}>Beauty (60$)</button>
+        </div>
+      </div>`).join("");
+  }
+
+  else if (tab === "clients") {
+    c.innerHTML = game.girls.map(g => `
+      <div class="girl-card">
+        <div>${g.name} Power:${Math.floor(getPower(g))} Sta:${g.stamina} ${g.recovery>0?"[Rec]":""}</div>
+        <div class="actions">
+          ${clientTypes.map(cl => `
+            <button onclick="serve(${g.id},'${cl.name}')" ${g.stamina<cl.stamina||getPower(g)<cl.req||g.recovery>0?"disabled":""}>${cl.name}</button>
+          `).join("")}
+        </div>
+      </div>`).join("");
+  }
+
+  else if (tab === "events") {
+    if (game.pendingEvent) {
+      c.innerHTML = `<div class="girl-card"><b>${game.pendingEvent.title}</b><p style="font-size:0.85em">${game.pendingEvent.text}</p>
+        <div class="actions">${game.pendingEvent.options.map((o,i)=>`<button onclick="resolveEvent(${i})">${o.label}</button>`).join("")}</div></div>`;
+    } else {
+      c.innerHTML = `<p style="font-size:0.85em">No pending event. Events can trigger on day end or after serving clients.</p>
+        <button style="width:100%" onclick="triggerRandomEvent()">Force Event</button>`;
+    }
+  }
+
+  else if (tab === "upgrades") {
+    c.innerHTML = upgrades.map(u => {
+      const cur = game[u.id]||0, cost = u.cost*(cur+1);
+      return `<div class="girl-card"><b>${u.name}</b> Lv${cur}/${u.max}<br><small>${u.effect}</small>
+        <button style="width:100%;margin-top:4px" onclick="buyUpgrade('${u.id}')" ${cur>=u.max||game.cash<cost?"disabled":""}>Upgrade (${cost})</button></div>`;
+    }).join("") + `<button style="width:100%;margin-top:8px" onclick="endDay()">End Day</button>`;
+  }
+
+  else if (tab === "menu") {
+    c.innerHTML = `
+      <button style="width:100%;margin:5px 0" onclick="saveGame()">Save</button>
+      <button style="width:100%;margin:5px 0" class="secondary" onclick="loadGame()">Load</button>
+      <button style="width:100%;margin:5px 0" onclick="resetGame()">Reset</button>`;
+  }
+}
+
+function doSurgery(id, sid) {
+  const g = game.girls.find(x=>x.id===id);
+  const s = surgeries.find(x=>x.id===sid);
+  if (!g || !s || g.recovery>0 || g.stamina<22 || game.cash < s.cost) return;
+  if (s.special === "feminize" && g.gender === "F") return;
+  game.cash -= s.cost;
+  g.stamina -= 22;
+  g[s.stat] = clampStat(s.stat, g[s.stat] + s.change);
+  if (s.special === "feminize") {
+    if (g.gender === "M") {
+      g.gender = "TF";
+      g.beauty = Math.min(100, g.beauty + 10);
+      addLog(`${g.name} underwent feminization surgery and is now TF.`);
+    } else {
+      g.breasts = Math.min(100, g.breasts + 6);
+      addLog(`${g.name} had additional feminization work.`);
+    }
+  } else {
+    addLog(`${g.name} had ${s.name}.`);
+  }
+  g.recovery = 2 + Math.floor(Math.random()*2);
+  g.mood = Math.max(10, g.mood - 12);
+  saveGame();
+  render("surgery");
+}
+
+function setSpec(id) {
+  const g = game.girls.find(x=>x.id===id);
+  if (!g) return;
+  const current = specializations.indexOf(g.specialization);
+  g.specialization = specializations[(current + 1) % specializations.length];
+  addLog(`${g.name} specialization set to ${g.specialization}.`);
+  saveGame();
+  render("girls");
+}
+
+function train(id, type) {
+  const g = game.girls.find(x=>x.id===id);
+  if (!g || g.recovery>0) return;
+  const costs = {skill:12, technique:15, endurance:18, beauty:10};
+  if (g.stamina < costs[type]) return;
+  if (type==="beauty" && game.cash<60) return;
+  g.stamina -= costs[type];
+  let gain = 3 + Math.floor(Math.random()*4);
+  if (type==="beauty") {
+    game.cash -= 60;
+    g.beauty = Math.min(100, g.beauty + gain);
+    g.mood = Math.min(100, g.mood + 5);
+  } else {
+    g[type] = Math.min(100, g[type] + gain);
+    g.exp += gain * 2;
+  }
+  checkLevel(g);
+  addLog(`${g.name} trained ${type}.`);
+  saveGame();
+  render("train");
+}
+
+function serve(id, cname) {
+  const g = game.girls.find(x=>x.id===id);
+  const cl = clientTypes.find(x=>x.name===cname);
+  if (!g || g.recovery>0 || g.stamina < cl.stamina || getPower(g) < cl.req) return;
+  g.stamina -= cl.stamina;
+  let earn = Math.floor(getPower(g) * cl.mult * (0.8 + Math.random()*0.4));
+  earn = Math.floor(earn * (1 + game.rooms * 0.15) * (1 + game.marketing * 0.08));
+  if (g.specialization !== "None" && Math.random() < 0.4) earn = Math.floor(earn * 1.15);
+  game.cash += earn;
+  game.rep = Math.min(100, game.rep + Math.floor(cl.mult));
+  g.exp += Math.floor(earn / 12);
+  g.mood = Math.max(15, g.mood - 4);
+  checkLevel(g);
+  addLog(`${g.name} served ${cname}: +${earn}`);
+  if (Math.random() < 0.22 && !game.pendingEvent) triggerRandomEvent();
+  saveGame();
+  render("clients");
+}
+
+function rest(id) {
+  const g = game.girls.find(x=>x.id===id);
+  if (!g) return;
+  g.stamina = Math.min(100, g.stamina + 32);
+  g.mood = Math.min(100, g.mood + 8);
+  addLog(`${g.name} rested.`);
+  saveGame();
+  render("girls");
+}
+
+function releaseGirl(id) {
+  if (game.girls.length <= 1) return addLog("Need at least one girl.");
+  if (confirm("Release this girl?")) {
+    game.girls = game.girls.filter(g => g.id !== id);
+    addLog("Released.");
+    saveGame();
+    render("girls");
+  }
+}
+
+function recruit() {
+  if (game.cash < 950) return;
+  game.cash -= 950;
+  const names = ["Aria","Nova","Elara","Kira","Luna","Zara","Jordan","Casey","Morgan","Taylor","Sam","Alexis"];
+  const traits = ["Eager","Confident","Shy","Wild","Gentle","Resistant"];
+  const genders = ["F","F","F","TF","M"];
+  const gender = genders[Math.floor(Math.random()*genders.length)];
+  const ng = {
+    id: Date.now(),
+    name: names[Math.floor(Math.random()*names.length)],
+    age: 20 + Math.floor(Math.random()*9),
+    gender,
+    beauty: gender === "M" ? 35 + Math.floor(Math.random()*20) : 45 + Math.floor(Math.random()*30),
+    skill: 18 + Math.floor(Math.random()*25),
+    technique: 12 + Math.floor(Math.random()*20),
+    endurance: 30 + Math.floor(Math.random()*25),
+    mood: 55 + Math.floor(Math.random()*25),
+    exp: 0, level: 1, stamina: 75 + Math.floor(Math.random()*20),
+    trait: traits[Math.floor(Math.random()*traits.length)],
+    breasts: gender === "M" ? 5 + Math.floor(Math.random()*15) : 30 + Math.floor(Math.random()*40),
+    ass: 25 + Math.floor(Math.random()*40),
+    waist: gender === "M" ? 60 + Math.floor(Math.random()*20) : 40 + Math.floor(Math.random()*20),
+    hips: gender === "M" ? 30 + Math.floor(Math.random()*15) : 35 + Math.floor(Math.random()*30),
+    height: gender === "M" ? 170 + Math.floor(Math.random()*15) : 155 + Math.floor(Math.random()*20),
+    recovery: 0, specialization: "None"
+  };
+  game.girls.push(ng);
+  addLog(`Recruited ${ng.name} [${genderLabel(ng)}].`);
+  saveGame();
+  render("girls");
+}
+
+function buyUpgrade(id) {
+  const u = upgrades.find(x => x.id === id);
+  const cur = game[id] || 0;
+  const cost = u.cost * (cur + 1);
+  if (cur >= u.max || game.cash < cost) return;
+  game.cash -= cost;
+  game[id] = cur + 1;
+  addLog(`Upgraded ${u.name}.`);
+  saveGame();
+  render("upgrades");
+}
+
+function checkLevel(g) {
+  if (g.exp >= 100) {
+    g.level++;
+    g.exp = 0;
+    g.beauty = Math.min(100, g.beauty + 2);
+    g.skill = Math.min(100, g.skill + 2);
+    addLog(`${g.name} leveled to ${g.level}!`);
+  }
+}
+
+function triggerRandomEvent() {
+  if (game.pendingEvent) return;
+  const events = [
+    { title:"Client Request", text:"A client wants more specialized service next time.", options:[
+      {label:"Focus training", effect:()=>{ game.girls.forEach(g => g.exp += 12); addLog("Extra training focus applied."); }},
+      {label:"Ignore", effect:()=>addLog("Request ignored.") }
+    ]},
+    { title:"Medical Offer", text:"Clinic offers a discount on surgery today.", options:[
+      {label:"Accept credit", effect:()=>{ game.cash += 250; addLog("Received 250 cash surgery credit."); }},
+      {label:"Decline", effect:()=>addLog("Declined the offer.") }
+    ]},
+    { title:"Mood Boost", text:"A good night improved everyone's mood.", options:[
+      {label:"Celebrate", effect:()=>{ game.girls.forEach(g => g.mood = Math.min(100, g.mood + 12)); addLog("Everyone's mood improved."); }}
+    ]},
+    { title:"Reputation Opportunity", text:"A local influencer wants to visit. Host them?", options:[
+      {label:"Host (cost 150)", effect:()=>{ if(game.cash>=150){ game.cash-=150; game.rep=Math.min(100,game.rep+8); addLog("Hosted influencer. Reputation up."); } else addLog("Not enough cash."); }},
+      {label:"Decline", effect:()=>addLog("Declined the visit.") }
+    ]},
+    { title:"Stamina Crisis", text:"A girl is exhausted. Give extra rest?", options:[
+      {label:"Force rest all", effect:()=>{ game.girls.forEach(g => g.stamina = Math.min(100, g.stamina + 20)); addLog("Forced rest for everyone."); }},
+      {label:"Push through", effect:()=>addLog("Pushed through the fatigue.") }
+    ]},
+    { title:"New Client Type", text:"Word is spreading about unique services.", options:[
+      {label:"Promote", effect:()=>{ game.rep = Math.min(100, game.rep + 5); addLog("Promoted unique services. Rep +5."); }},
+      {label:"Stay discreet", effect:()=>addLog("Stayed discreet.") }
+    ]},
+    { title:"Equipment Failure", text:"Something needs repair. Pay or ignore?", options:[
+      {label:"Repair (200)", effect:()=>{ if(game.cash>=200){ game.cash-=200; addLog("Repaired equipment."); } else addLog("Couldn't afford repair."); }},
+      {label:"Ignore", effect:()=>{ game.girls.forEach(g => g.mood = Math.max(10, g.mood - 8)); addLog("Ignored issue. Mood dropped."); }}
+    ]}
+  ];
+  game.pendingEvent = events[Math.floor(Math.random() * events.length)];
+  addLog("New event available in the Events tab.");
+  render("events");
+}
+
+function resolveEvent(idx) {
+  if (!game.pendingEvent) return;
+  const opt = game.pendingEvent.options[idx];
+  if (opt && opt.effect) opt.effect();
+  game.pendingEvent = null;
+  saveGame();
+  render("events");
+}
+
+function endDay() {
+  game.day++;
+  const upkeep = game.girls.length * 20;
+  game.cash -= upkeep;
+  if (game.cash < 0) game.cash = 0;
+  game.girls.forEach(g => {
+    g.stamina = Math.min(100, g.stamina + 16);
+    g.mood = Math.max(20, g.mood - 2);
+    if (g.recovery > 0) g.recovery--;
+  });
+  addLog(`Day ended. Upkeep -${upkeep}.`);
+  if (Math.random() < 0.45 && !game.pendingEvent) triggerRandomEvent();
+  saveGame();
+  render("upgrades");
+}
+
+render("girls");
+addLog("Ready. Fixed height clamping, more events, safer tab switching.");
+</script>
+</body>
+</html>
