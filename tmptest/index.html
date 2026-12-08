@@ -1,439 +1,312 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Brothel Trainer - Daily Planner</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Ship</title>
+<meta name="claude:search" content="An all-black page where an ASCII-art sailboat, seen from above, sails after your cursor or finger under a shifting wind. Its square sail fills and billows with the wind and flaps when the boat points too close to it, so going upwind means zig-zagging and tacking. It leaves a spreading wake of text characters, like a terminal sailing toy or screensaver.">
 <style>
-  :root { --bg:#0f0f1a; --card:#1a1a2e; --accent:#e94560; --accent2:#0f3460; --text:#eee; }
-  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--text); padding:8px; max-width:500px; margin:0 auto; }
-  h1 { text-align:center; color:var(--accent); font-size:1.35em; margin:8px 0; }
-  .warning { background:#3f1515; border:1px solid var(--accent); padding:10px; border-radius:8px; text-align:center; margin-bottom:10px; font-size:0.82em; }
-  .top-bar { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; background:var(--card); padding:8px; border-radius:10px; margin-bottom:10px; font-size:0.85em; text-align:center; }
-  .top-bar strong { display:block; font-size:1.1em; }
-  .tabs { display:flex; gap:5px; margin-bottom:10px; overflow-x:auto; }
-  .tab { flex:1; padding:9px 4px; background:var(--card); border:none; color:var(--text); border-radius:8px; font-size:0.8em; min-width:60px; }
-  .tab.active { background:var(--accent); }
-  .girl-card { background:var(--card); border-radius:10px; padding:10px; margin-bottom:8px; border-left:4px solid var(--accent); }
-  .girl-name { font-size:1.1em; font-weight:bold; }
-  .body-stats, .meta { font-size:0.78em; color:#ccc; margin:4px 0; }
-  .stats-grid { display:grid; grid-template-columns:1fr 1fr; gap:3px 8px; font-size:0.8em; }
-  .bar { height:4px; background:#333; border-radius:2px; }
-  .bar-fill { height:100%; background:var(--accent); }
-  .actions { display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:6px; }
-  button { padding:9px 5px; font-size:0.82em; background:var(--accent); color:white; border:none; border-radius:7px; min-height:38px; }
-  button:disabled { background:#444; color:#888; }
-  button.secondary { background:var(--accent2); }
-  button.assigned { background:#2d6a4f; }
-  .log, .report { background:#111122; padding:8px; border-radius:8px; max-height:160px; overflow-y:auto; font-size:0.75em; margin-top:8px; }
-  .gender-tag { font-size:0.7em; background:#333; padding:1px 5px; border-radius:4px; margin-left:4px; }
-  .task-label { font-size:0.8em; color:#fbbf24; margin:4px 0; }
+/* VOICE: quiet, nocturnal, playful
+   IDEA: a terminal screen at sea, at night, with real wind
+   PICTURE: the boat, its billowing sail and its wake fill the whole screen
+   COLOUR and TYPE: pure black, white hull, cream sail, grey-cyan wake; monospace
+   LAYOUT: one full-screen canvas, a small wind readout top left, a hint at the bottom */
+:root{color-scheme:dark}
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+.mono{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<h1>Brothel Trainer</h1>
-<div class="warning">🔞 Adults Only (18+). Fictional management sim. All characters are adults.</div>
+<canvas id="c" aria-label="An ASCII sailboat following the pointer under a shifting wind"></canvas>
 
-<div class="top-bar">
-  <div>💰 Cash<br><strong id="cash">1800</strong></div>
-  <div>📅 Day<br><strong id="day">1</strong></div>
-  <div>⭐ Rep<br><strong id="rep">45</strong></div>
-</div>
-
-<div class="tabs">
-  <button class="tab active" onclick="showTab('assign', this)">Assign</button>
-  <button class="tab" onclick="showTab('girls', this)">Girls</button>
-  <button class="tab" onclick="showTab('surgery', this)">Surgery</button>
-  <button class="tab" onclick="showTab('upgrades', this)">Upgrades</button>
-  <button class="tab" onclick="showTab('report', this)">Report</button>
-  <button class="tab" onclick="showTab('menu', this)">Menu</button>
-</div>
-
-<div id="content"></div>
-<div class="log" id="log"></div>
+<style>
+#hud{position:fixed;top:max(14px,env(safe-area-inset-top));left:16px;color:#8a9ba2;pointer-events:none;white-space:pre}
+#hud b{color:#e9eef0;font-weight:400}
+#arrow{display:inline-block;color:#fff0c8;transition:transform .3s}
+#pos{color:#fff0c8}
+#pos.irons{color:#ff7a6b}
+#hint{position:fixed;left:16px;right:16px;bottom:max(22px,env(safe-area-inset-bottom));text-align:center;color:#5a6a70;pointer-events:none;transition:opacity 1s}
+#hint.off{opacity:0}
+</style>
+<div id="hud" class="mono">wind <span id="arrow">↓</span> <b id="ws">12</b> kn
+boat <b id="bs">0.0</b> kn
+<span id="pos">—</span></div>
+<div id="hint" class="mono">steer with your cursor or finger · you can't sail straight into the wind — zig-zag to tack upwind</div>
 
 <script>
-let game = {
-  cash: 1800, day: 1, rep: 45, marketing: 0, rooms: 0, security: 0,
-  girls: [
-    { id:1, name:"Lila", age:23, gender:"F", beauty:58, skill:32, technique:30, endurance:40, mood:70, exp:0, level:1, stamina:85, trait:"Eager",
-      breasts:45, ass:40, waist:50, hips:48, height:165, recovery:0, specialization:"None", task:"none" },
-    { id:2, name:"Mira", age:25, gender:"F", beauty:65, skill:45, technique:40, endurance:35, mood:60, exp:0, level:1, stamina:75, trait:"Confident",
-      breasts:60, ass:55, waist:42, hips:58, height:170, recovery:0, specialization:"None", task:"none" },
-    { id:3, name:"Alex", age:22, gender:"M", beauty:40, skill:20, technique:15, endurance:55, mood:65, exp:0, level:1, stamina:90, trait:"Resistant",
-      breasts:10, ass:30, waist:70, hips:35, height:178, recovery:0, specialization:"None", task:"none" },
-    { id:4, name:"Riley", age:24, gender:"TF", beauty:62, skill:38, technique:35, endurance:42, mood:75, exp:0, level:1, stamina:80, trait:"Eager",
-      breasts:50, ass:48, waist:48, hips:52, height:168, recovery:0, specialization:"None", task:"none" }
-  ],
-  log: [], dailyReport: [], pendingEvent: null
+{
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+const hint = $('hint'), elWS = $('ws'), elBS = $('bs'), elPos = $('pos'), elArrow = $('arrow');
+const FONT = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
+const TAU = Math.PI * 2;
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+let W = 0, H = 0, dpr = 1;
+
+// Top-down hull, bow pointing right (+x). The mast "( )" sits at col 15, row 2.
+const SHIP = [
+  '  .---------------------.',
+  ' /.---.                 `--.__',
+  '| |___|       ( )       ::    =>',
+  ' \\                      __.--\'',
+  '  `---------------------\''
+];
+const COLS = Math.max(...SHIP.map(l => l.length));
+const COL = { '(': '#c9a56a', ')': '#c9a56a', ':': '#5f7078', '=': '#c9a56a', '>': '#f4f7f8' };
+let SIZE = 13, LH = 14, CW = 8, SHIP_W = 0, SHIP_H = 0, HULL_H = 0;
+
+const resize = () => {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  SIZE = W < 600 ? 9 : 13; LH = Math.round(SIZE * 1.15);
+  ctx.font = SIZE + 'px ' + FONT;
+  CW = ctx.measureText('M').width;
+  SHIP_W = COLS * CW; SHIP_H = SHIP.length * LH; HULL_H = 3.4 * LH;
+};
+resize();
+addEventListener('resize', resize);
+
+const ship = { x: W / 2, y: H * 0.6, a: 0, s: 0, fill: 0 };
+const target = { x: W * 0.75, y: H * 0.6 };
+let moved = false;
+const setTarget = (x, y) => {
+  target.x = x; target.y = y;
+  if (!moved) { moved = true; setTimeout(() => hint.classList.add('off'), 9000); }
+};
+addEventListener('pointermove', e => setTarget(e.clientX, e.clientY));
+addEventListener('pointerdown', e => setTarget(e.clientX, e.clientY));
+addEventListener('touchmove', e => { const t = e.touches[0]; if (t) setTarget(t.clientX, t.clientY); }, { passive: true });
+
+// Wind: mostly from the top of the screen, slowly veering and gusting
+const windFrom = t => -Math.PI / 2 + 0.45 * Math.sin(t / 23000) + 0.15 * Math.sin(t / 7300);
+const windStr = t => clamp(0.78 + 0.16 * Math.sin(t / 3100) * Math.sin(t / 7700 + 1) + 0.06 * Math.sin(t / 900), 0.45, 1);
+
+// Sailing polar: how fast the boat goes at each angle off the wind (radians)
+const DEG = Math.PI / 180, NOGO = 48 * DEG;
+const polar = th => {
+  if (th < NOGO) return 0;
+  if (th < 65 * DEG) return 0.75 * (th - NOGO) / (17 * DEG);
+  if (th < 100 * DEG) return 0.75 + 0.25 * (th - 65 * DEG) / (35 * DEG);
+  if (th < 150 * DEG) return 1 - 0.1 * (th - 100 * DEG) / (50 * DEG);
+  return 0.9 - 0.15 * (th - 150 * DEG) / (30 * DEG);
+};
+const pointName = th =>
+  th < NOGO ? 'in irons — turn away from the wind' :
+  th < 65 * DEG ? 'close-hauled' :
+  th < 110 * DEG ? 'beam reach' :
+  th < 155 * DEG ? 'broad reach' : 'running';
+
+// Wake particles
+const parts = [];
+const MAX = 2200;
+const WAKE = ['≈', '~', '~', '-', '-', '.', '.', '·'];
+const FOAM = ['*', '°', 'o', '.', '·'];
+const spawn = (x, y, vx, vy, life, set, hue) => {
+  if (parts.length >= MAX) parts.shift();
+  parts.push({ x, y, vx, vy, t: 0, life, set, hue });
 };
 
-const tasks = [
-  { id:"none", name:"Idle" },
-  { id:"rest", name:"Rest" },
-  { id:"train_skill", name:"Train Skill" },
-  { id:"train_tech", name:"Train Technique" },
-  { id:"train_end", name:"Train Endurance" },
-  { id:"train_beauty", name:"Beauty Care" },
-  { id:"work_regular", name:"Work: Regular" },
-  { id:"work_high", name:"Work: High-End" },
-  { id:"work_demand", name:"Work: Demanding" },
-  { id:"work_vip", name:"Work: VIP" },
-  { id:"work_fetish", name:"Work: Fetish" }
-];
+// Wind streaks drifting across the water
+const streaks = Array.from({ length: 55 }, () => ({
+  x: Math.random(), y: Math.random(), k: 0.5 + Math.random() * 0.8, p: Math.random() * TAU
+}));
 
-const surgeries = [
-  { id:"breasts_up", name:"Breast Augmentation", cost:400, change:12, stat:"breasts" },
-  { id:"breasts_down", name:"Breast Reduction", cost:350, change:-10, stat:"breasts" },
-  { id:"ass_up", name:"Butt Augmentation", cost:380, change:10, stat:"ass" },
-  { id:"waist", name:"Waist Narrowing", cost:450, change:-8, stat:"waist" },
-  { id:"hips", name:"Hip Widening", cost:420, change:9, stat:"hips" },
-  { id:"feminize", name:"Feminization Surgery", cost:800, change:15, stat:"breasts", special:"feminize" },
-  { id:"face", name:"Facial Feminization", cost:650, change:8, stat:"beauty" },
-  { id:"height_down", name:"Height Reduction", cost:700, change:-4, stat:"height" }
-];
+let last = performance.now(), hudT = 0;
+const loop = now => {
+  const dt = Math.min((now - last) / 16.67, 3);
+  last = now;
 
-const specializations = ["None", "Oral Specialist", "Performance", "Companion", "Anal Expert", "Service"];
-const clientTypes = [
-  { name:"Regular", req:0, mult:1.0, stamina:20, task:"work_regular" },
-  { name:"High-End", req:45, mult:1.7, stamina:25, task:"work_high" },
-  { name:"Demanding", req:40, mult:1.5, stamina:28, task:"work_demand" },
-  { name:"VIP", req:65, mult:2.4, stamina:35, task:"work_vip" },
-  { name:"Fetish", req:35, mult:1.9, stamina:30, task:"work_fetish" }
-];
-const upgrades = [
-  { id:"marketing", name:"Marketing", cost:500, effect:"Better clients", max:5 },
-  { id:"rooms", name:"Luxury Rooms", cost:800, effect:"+15% earnings", max:3 },
-  { id:"security", name:"Security", cost:600, effect:"Fewer bad events", max:3 }
-];
+  const WF = windFrom(now), WS = windStr(now), WD = WF + Math.PI; // WD = direction the wind blows toward
+  const wdx = Math.cos(WD), wdy = Math.sin(WD);
 
-function saveGame() { localStorage.setItem("brothelDaily", JSON.stringify(game)); addLog("Saved."); }
-function loadGame() {
-  const d = localStorage.getItem("brothelDaily");
-  if (d) { game = JSON.parse(d); addLog("Loaded."); render("assign"); } else addLog("No save.");
-}
-function resetGame() { if (confirm("Reset all progress?")) { localStorage.removeItem("brothelDaily"); location.reload(); } }
-
-function addLog(msg) {
-  game.log.unshift(`[D${game.day}] ${msg}`);
-  if (game.log.length > 16) game.log.pop();
-  const el = document.getElementById("log");
-  if (el) el.innerHTML = game.log.slice(0,8).map(l => `• ${l}`).join("<br>");
-}
-
-function showTab(tab, btn) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-  if (btn) btn.classList.add("active");
-  render(tab);
-}
-
-function getPower(g) {
-  let body = (g.breasts + g.ass + Math.max(0, 80 - Math.abs(g.waist - 45)) + g.hips) / 45;
-  if (g.gender === "TF" || g.gender === "F") body += 5;
-  let specBonus = g.specialization !== "None" ? 8 : 0;
-  return (g.beauty * 0.32 + g.skill * 0.22 + g.technique * 0.14 + g.endurance * 0.1 + g.mood * 0.05 + body + specBonus) * (1 + (g.level - 1) * 0.1);
-}
-
-function genderLabel(g) { return g.gender === "F" ? "F" : g.gender === "TF" ? "TF" : "M"; }
-
-function clampStat(stat, val) {
-  if (stat === "height") return Math.max(140, Math.min(200, val));
-  if (stat === "beauty" || stat === "mood") return Math.max(0, Math.min(100, val));
-  return Math.max(5, Math.min(100, val));
-}
-
-function getTaskName(id) { return tasks.find(t => t.id === id)?.name || "Idle"; }
-
-function render(tab = "assign") {
-  document.getElementById("cash").textContent = Math.floor(game.cash);
-  document.getElementById("day").textContent = game.day;
-  document.getElementById("rep").textContent = Math.floor(game.rep);
-  const c = document.getElementById("content");
-
-  if (tab === "assign") {
-    c.innerHTML = `<p style="font-size:0.85em;margin-bottom:8px">Assign each girl's task, then End Day for the report.</p>` +
-      game.girls.map(g => `
-        <div class="girl-card">
-          <div class="girl-name">${g.name} <span class="gender-tag">${genderLabel(g)}</span></div>
-          <div class="meta">Sta: ${g.stamina} | Power: ${Math.floor(getPower(g))} ${g.recovery>0?"| Recovering":""}</div>
-          <div class="task-label">Current: ${getTaskName(g.task)}</div>
-          <div class="actions">
-            ${tasks.map(t => `
-              <button class="${g.task===t.id?'assigned':''}" onclick="assignTask(${g.id},'${t.id}')"
-                ${g.recovery>0 && t.id!=='rest' && t.id!=='none' ? 'disabled':''}>
-                ${t.name}
-              </button>`).join("")}
-          </div>
-        </div>`).join("") +
-      `<button style="width:100%;margin-top:10px;background:#2d6a4f" onclick="endDay()">End Day & Get Report</button>`;
+  // Steering: rudder bites better with speed, but always turns a little
+  const dx = target.x - ship.x, dy = target.y - ship.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist > 24) {
+    const d = wrap(Math.atan2(dy, dx) - ship.a);
+    const turn = (0.014 + 0.03 * Math.min(1, ship.s / 2.5)) * dt;
+    ship.a = wrap(ship.a + clamp(d, -turn, turn));
   }
 
-  else if (tab === "girls") {
-    c.innerHTML = game.girls.map(g => `
-      <div class="girl-card">
-        <div class="girl-name">${g.name} <span class="gender-tag">${genderLabel(g)}</span> (${g.age})</div>
-        <div class="meta">Lv ${g.level} | ${g.trait} | Spec: ${g.specialization}</div>
-        <div class="body-stats">B:${g.breasts} A:${g.ass} W:${g.waist} H:${g.hips} Ht:${g.height}cm ${g.recovery>0?`<span style="color:#fbbf24">Rec: ${g.recovery}d</span>`:""}</div>
-        <div class="stats-grid">
-          <div>Beauty <b>${g.beauty}</b><div class="bar"><div class="bar-fill" style="width:${g.beauty}%"></div></div></div>
-          <div>Skill <b>${g.skill}</b><div class="bar"><div class="bar-fill" style="width:${g.skill}%"></div></div></div>
-          <div>Tech <b>${g.technique}</b><div class="bar"><div class="bar-fill" style="width:${g.technique}%"></div></div></div>
-          <div>Sta <b>${g.stamina}</b><div class="bar"><div class="bar-fill" style="width:${g.stamina}%"></div></div></div>
-        </div>
-        <div class="actions">
-          <button class="secondary" onclick="setSpec(${g.id})">Cycle Spec</button>
-          <button class="secondary" onclick="releaseGirl(${g.id})">Release</button>
-        </div>
-      </div>`).join("") + `<button style="width:100%;margin-top:6px" onclick="recruit()" ${game.cash<950?"disabled":""}>Recruit (950)</button>`;
-  }
+  // Speed from the polar, with momentum so a tack carries through the wind
+  const th = Math.abs(wrap(ship.a - WF));
+  const ease = Math.min(1, dist / 140);          // ease the sheets as you arrive
+  const want = 4.6 * WS * polar(th) * ease;
+  ship.s += (want - ship.s) * (want > ship.s ? 0.018 : 0.012) * dt;
+  ship.fill += (polar(th) * WS * ease - ship.fill) * 0.08 * dt;
 
-  else if (tab === "surgery") {
-    c.innerHTML = `<p style="font-size:0.8em;margin-bottom:6px">Surgery takes the whole day and puts them in recovery. Assign it as their task? (Or do it immediately here.)</p>` +
-      game.girls.map(g => `
-        <div class="girl-card">
-          <div><b>${g.name}</b> [${genderLabel(g)}] ${g.recovery>0?`(Rec ${g.recovery}d)`:""}</div>
-          <div class="actions">
-            ${surgeries.map(s => `
-              <button onclick="doSurgery(${g.id},'${s.id}')" 
-                ${g.recovery>0 || g.stamina<22 || game.cash < s.cost || (s.special==="feminize" && g.gender==="F") ? "disabled":""}>
-                ${s.name} (${s.cost}$)
-              </button>`).join("")}
-          </div>
-        </div>`).join("");
-  }
+  const fx = Math.cos(ship.a), fy = Math.sin(ship.a);
+  const px = -fy, py = fx;
+  const drift = 0.22 * WS;                         // leeway: the wind pushes the boat sideways
+  ship.x = clamp(ship.x + (fx * ship.s + wdx * drift) * dt, 60, W - 60);
+  ship.y = clamp(ship.y + (fy * ship.s + wdy * drift) * dt, 60, H - 60);
+  const sp = ship.s;
 
-  else if (tab === "upgrades") {
-    c.innerHTML = upgrades.map(u => {
-      const cur = game[u.id]||0, cost = u.cost*(cur+1);
-      return `<div class="girl-card"><b>${u.name}</b> Lv${cur}/${u.max}<br><small>${u.effect}</small>
-        <button style="width:100%;margin-top:4px" onclick="buyUpgrade('${u.id}')" ${cur>=u.max||game.cash<cost?"disabled":""}>Upgrade (${cost})</button></div>`;
-    }).join("");
-  }
-
-  else if (tab === "report") {
-    if (game.dailyReport.length === 0) {
-      c.innerHTML = `<p style="font-size:0.9em">No report yet. Assign tasks and End Day.</p>`;
-    } else {
-      c.innerHTML = `<div class="report"><b>Day ${game.day - 1} Report</b><br><br>` +
-        game.dailyReport.map(line => `• ${line}`).join("<br>") + `</div>`;
+  // Wake
+  const n = sp * 0.9 * dt;
+  const count = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
+  const sternX = ship.x - fx * SHIP_W * 0.5, sternY = ship.y - fy * SHIP_W * 0.5;
+  const bowX = ship.x + fx * SHIP_W * 0.42, bowY = ship.y + fy * SHIP_W * 0.42;
+  for (let i = 0; i < count; i++) {
+    for (const side of [1, -1]) {
+      const out = (0.55 + Math.random() * 0.5) * (0.35 + sp * 0.12);
+      const back = 0.15 + Math.random() * 0.25;
+      spawn(bowX + px * side * HULL_H * 0.45, bowY + py * side * HULL_H * 0.45,
+        px * side * out - fx * back, py * side * out - fy * back, 110 + Math.random() * 70, WAKE, 1);
+      spawn(sternX + px * side * HULL_H * 0.4, sternY + py * side * HULL_H * 0.4,
+        px * side * out * 0.7 - fx * back, py * side * out * 0.7 - fy * back, 90 + Math.random() * 60, WAKE, 1);
     }
+    const j = (Math.random() - 0.5) * HULL_H * 0.5;
+    spawn(sternX + px * j, sternY + py * j,
+      -fx * (0.3 + Math.random() * 0.4) + (Math.random() - 0.5) * 0.3,
+      -fy * (0.3 + Math.random() * 0.4) + (Math.random() - 0.5) * 0.3, 70 + Math.random() * 50, FOAM, 0);
   }
 
-  else if (tab === "menu") {
-    c.innerHTML = `
-      <button style="width:100%;margin:5px 0" onclick="saveGame()">Save</button>
-      <button style="width:100%;margin:5px 0" class="secondary" onclick="loadGame()">Load</button>
-      <button style="width:100%;margin:5px 0" onclick="resetGame()">Reset</button>`;
+  // ---- Draw ----
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.font = SIZE + 'px ' + FONT;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Wind streaks
+  for (const s of streaks) {
+    s.x += wdx * 0.0016 * s.k * WS * dt; s.y += wdy * 0.0016 * s.k * WS * dt * (W / H);
+    if (s.x < -0.05) s.x += 1.1; if (s.x > 1.05) s.x -= 1.1;
+    if (s.y < -0.05) s.y += 1.1; if (s.y > 1.05) s.y -= 1.1;
+    s.p += 0.012 * dt;
+    const a = (0.08 + 0.12 * WS) * (0.5 + 0.5 * Math.sin(s.p));
+    ctx.save();
+    ctx.translate(s.x * W, s.y * H);
+    ctx.rotate(WD);
+    ctx.fillStyle = `rgba(140,170,180,${a})`;
+    ctx.fillText(s.k > 0.9 ? '- -- -' : '-  -', 0, 0);
+    ctx.restore();
   }
-}
 
-function assignTask(id, taskId) {
-  const g = game.girls.find(x => x.id === id);
-  if (!g) return;
-  g.task = taskId;
-  addLog(`${g.name} assigned to ${getTaskName(taskId)}.`);
-  render("assign");
-}
+  // Wake particles
+  const drag = Math.pow(0.975, dt);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.t += dt;
+    if (p.t >= p.life) { parts.splice(i, 1); continue; }
+    p.vx *= drag; p.vy *= drag;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    const k = p.t / p.life;
+    const ch = p.set[Math.min(p.set.length - 1, Math.floor(k * p.set.length))];
+    const a = (1 - k) * (k < 0.08 ? k / 0.08 : 1);
+    ctx.fillStyle = p.hue
+      ? `rgba(${150 + 60 * (1 - k)},${200 + 40 * (1 - k)},${215 + 30 * (1 - k)},${a * 0.85})`
+      : `rgba(235,245,250,${a * 0.9})`;
+    ctx.fillText(ch, p.x, p.y);
+  }
 
-function setSpec(id) {
-  const g = game.girls.find(x => x.id === id);
-  if (!g) return;
-  const current = specializations.indexOf(g.specialization);
-  g.specialization = specializations[(current + 1) % specializations.length];
-  addLog(`${g.name} spec → ${g.specialization}`);
-  saveGame();
-  render("girls");
-}
+  // Boat
+  const heel = Math.sin(now / 650) * 0.025 * (1 - Math.min(1, sp / 2));
+  ctx.save();
+  ctx.translate(ship.x, ship.y);
+  ctx.rotate(ship.a + heel);
+  ctx.textAlign = 'left';
+  const ox = -SHIP_W / 2, oy = -SHIP_H / 2;
+  const gx = c => ox + c * CW, gy = r => oy + LH * (r + 0.5);
 
-function doSurgery(id, sid) {
-  const g = game.girls.find(x => x.id === id);
-  const s = surgeries.find(x => x.id === sid);
-  if (!g || !s || g.recovery > 0 || g.stamina < 22 || game.cash < s.cost) return;
-  if (s.special === "feminize" && g.gender === "F") return;
-  game.cash -= s.cost;
-  g.stamina -= 22;
-  g[s.stat] = clampStat(s.stat, g[s.stat] + s.change);
-  if (s.special === "feminize") {
-    if (g.gender === "M") {
-      g.gender = "TF";
-      g.beauty = Math.min(100, g.beauty + 10);
-      addLog(`${g.name} feminization surgery → now TF.`);
-    } else {
-      g.breasts = Math.min(100, g.breasts + 6);
-      addLog(`${g.name} additional feminization.`);
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.moveTo(gx(2.5), gy(0)); ctx.lineTo(gx(24.5), gy(0)); ctx.lineTo(gx(30.8), gy(2));
+  ctx.lineTo(gx(24.5), gy(4)); ctx.lineTo(gx(2.5), gy(4)); ctx.lineTo(gx(0.2), gy(2));
+  ctx.closePath(); ctx.fill();
+
+  ctx.shadowColor = 'rgba(180,220,235,0.35)';
+  ctx.shadowBlur = 6;
+  SHIP.forEach((line, r) => {
+    for (let c = 0; c < line.length; c++) {
+      const ch = line[c];
+      if (ch === ' ') continue;
+      ctx.fillStyle = COL[ch] || '#f4f7f8';
+      ctx.fillText(ch, gx(c), gy(r));
     }
-  } else addLog(`${g.name} had ${s.name}.`);
-  g.recovery = 2 + Math.floor(Math.random() * 2);
-  g.mood = Math.max(10, g.mood - 12);
-  g.task = "none";
-  saveGame();
-  render("surgery");
-}
-
-function releaseGirl(id) {
-  if (game.girls.length <= 1) return addLog("Need at least one girl.");
-  if (confirm("Release this girl?")) {
-    game.girls = game.girls.filter(g => g.id !== id);
-    addLog("Released.");
-    saveGame();
-    render("girls");
-  }
-}
-
-function recruit() {
-  if (game.cash < 950) return;
-  game.cash -= 950;
-  const names = ["Aria","Nova","Elara","Kira","Luna","Zara","Jordan","Casey","Morgan","Taylor","Sam","Alexis"];
-  const traits = ["Eager","Confident","Shy","Wild","Gentle","Resistant"];
-  const genders = ["F","F","F","TF","M"];
-  const gender = genders[Math.floor(Math.random() * genders.length)];
-  const ng = {
-    id: Date.now(),
-    name: names[Math.floor(Math.random() * names.length)],
-    age: 20 + Math.floor(Math.random() * 9),
-    gender,
-    beauty: gender === "M" ? 35 + Math.floor(Math.random() * 20) : 45 + Math.floor(Math.random() * 30),
-    skill: 18 + Math.floor(Math.random() * 25),
-    technique: 12 + Math.floor(Math.random() * 20),
-    endurance: 30 + Math.floor(Math.random() * 25),
-    mood: 55 + Math.floor(Math.random() * 25),
-    exp: 0, level: 1, stamina: 75 + Math.floor(Math.random() * 20),
-    trait: traits[Math.floor(Math.random() * traits.length)],
-    breasts: gender === "M" ? 5 + Math.floor(Math.random() * 15) : 30 + Math.floor(Math.random() * 40),
-    ass: 25 + Math.floor(Math.random() * 40),
-    waist: gender === "M" ? 60 + Math.floor(Math.random() * 20) : 40 + Math.floor(Math.random() * 20),
-    hips: gender === "M" ? 30 + Math.floor(Math.random() * 15) : 35 + Math.floor(Math.random() * 30),
-    height: gender === "M" ? 170 + Math.floor(Math.random() * 15) : 155 + Math.floor(Math.random() * 20),
-    recovery: 0, specialization: "None", task: "none"
-  };
-  game.girls.push(ng);
-  addLog(`Recruited ${ng.name} [${genderLabel(ng)}].`);
-  saveGame();
-  render("girls");
-}
-
-function buyUpgrade(id) {
-  const u = upgrades.find(x => x.id === id);
-  const cur = game[id] || 0;
-  const cost = u.cost * (cur + 1);
-  if (cur >= u.max || game.cash < cost) return;
-  game.cash -= cost;
-  game[id] = cur + 1;
-  addLog(`Upgraded ${u.name}.`);
-  saveGame();
-  render("upgrades");
-}
-
-function checkLevel(g) {
-  if (g.exp >= 100) {
-    g.level++;
-    g.exp = 0;
-    g.beauty = Math.min(100, g.beauty + 2);
-    g.skill = Math.min(100, g.skill + 2);
-    addLog(`${g.name} leveled to ${g.level}!`);
-  }
-}
-
-function endDay() {
-  game.dailyReport = [];
-  let totalEarnings = 0;
-  const upkeep = game.girls.length * 20;
-  game.cash -= upkeep;
-  if (game.cash < 0) game.cash = 0;
-  game.dailyReport.push(`Upkeep: -${upkeep}`);
-
-  game.girls.forEach(g => {
-    let reportLine = `${g.name}: `;
-    if (g.recovery > 0) {
-      g.recovery--;
-      g.stamina = Math.min(100, g.stamina + 10);
-      reportLine += `Recovering (${g.recovery} days left).`;
-    } else {
-      switch (g.task) {
-        case "rest":
-          g.stamina = Math.min(100, g.stamina + 35);
-          g.mood = Math.min(100, g.mood + 10);
-          reportLine += "Rested. Stamina & mood up.";
-          break;
-        case "train_skill":
-          if (g.stamina >= 12) {
-            g.stamina -= 12;
-            const gain = 3 + Math.floor(Math.random() * 4);
-            g.skill = Math.min(100, g.skill + gain);
-            g.exp += gain * 2;
-            reportLine += `Trained Skill (+${gain}).`;
-          } else reportLine += "Too tired to train.";
-          break;
-        case "train_tech":
-          if (g.stamina >= 15) {
-            g.stamina -= 15;
-            const gain = 3 + Math.floor(Math.random() * 4);
-            g.technique = Math.min(100, g.technique + gain);
-            g.exp += gain * 2;
-            reportLine += `Trained Technique (+${gain}).`;
-          } else reportLine += "Too tired to train.";
-          break;
-        case "train_end":
-          if (g.stamina >= 18) {
-            g.stamina -= 18;
-            const gain = 3 + Math.floor(Math.random() * 4);
-            g.endurance = Math.min(100, g.endurance + gain);
-            g.exp += gain * 2;
-            reportLine += `Trained Endurance (+${gain}).`;
-          } else reportLine += "Too tired to train.";
-          break;
-        case "train_beauty":
-          if (g.stamina >= 10 && game.cash >= 60) {
-            game.cash -= 60;
-            g.stamina -= 10;
-            const gain = 2 + Math.floor(Math.random() * 3);
-            g.beauty = Math.min(100, g.beauty + gain);
-            g.mood = Math.min(100, g.mood + 5);
-            reportLine += `Beauty care (+${gain}). Cost 60.`;
-          } else reportLine += "Couldn't do beauty care.";
-          break;
-        case "work_regular":
-        case "work_high":
-        case "work_demand":
-        case "work_vip":
-        case "work_fetish":
-          const cl = clientTypes.find(c => c.task === g.task);
-          if (cl && g.stamina >= cl.stamina && getPower(g) >= cl.req) {
-            g.stamina -= cl.stamina;
-            let earn = Math.floor(getPower(g) * cl.mult * (0.8 + Math.random() * 0.4));
-            earn = Math.floor(earn * (1 + game.rooms * 0.15) * (1 + game.marketing * 0.08));
-            if (g.specialization !== "None" && Math.random() < 0.4) earn = Math.floor(earn * 1.15);
-            game.cash += earn;
-            totalEarnings += earn;
-            game.rep = Math.min(100, game.rep + Math.floor(cl.mult));
-            g.exp += Math.floor(earn / 12);
-            g.mood = Math.max(15, g.mood - 4);
-            reportLine += `Worked ${cl.name} client. Earned ${earn}.`;
-          } else {
-            reportLine += `Couldn't work (low stamina or power).`;
-          }
-          break;
-        default:
-          g.stamina = Math.min(100, g.stamina + 8);
-          reportLine += "Idle. Slight stamina recovery.";
-      }
-      checkLevel(g);
-    }
-    game.dailyReport.push(reportLine);
-    g.task = "none";
   });
 
-  game.dailyReport.push(`Total client earnings: ${totalEarnings}`);
-  game.dailyReport.push(`Cash after day: ${Math.floor(game.cash)}`);
-  game.day++;
-  addLog(`Day ended. Earnings: ${totalEarnings}. See Report tab.`);
-  saveGame();
-  showTab("report");
-}
+  // Navigation lights: red to port, green to starboard, blinking white astern
+  for (const [c, r, col, a] of [
+    [26, 1.15, '#ff4d4d', 1], [26, 2.85, '#3dff8a', 1],
+    [-0.4, 2, '#ffffff', Math.sin(now / 350) > 0.6 ? 1 : 0.15]]) {
+    ctx.globalAlpha = a; ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 12;
+    ctx.beginPath(); ctx.arc(gx(c), gy(r), Math.max(1.6, SIZE * 0.17), 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 
-render("assign");
-addLog("Assign tasks on the Assign tab, then End Day for the report.");
+  // Square sail on a yard through the mast. The yard swings to face the wind,
+  // and the cloth billows downwind in proportion to how full the sail is.
+  const mx = gx(15.5), my = gy(2);
+  const rel = wrap(WD - ship.a);                    // wind direction relative to the hull
+  const normal = clamp(rel * 0.5, -65 * DEG, 65 * DEG);
+  const L = HULL_H * 0.5 + 3.4 * LH;                // half-span: hangs well past both sides
+  const fill = ship.fill;
+  const luff = 1 - Math.min(1, fill / 0.35);        // 1 = flapping, 0 = drawing nicely
+  ctx.translate(mx, my);
+  ctx.rotate(normal + Math.PI / 2);                 // +x runs along the yard
+  ctx.textAlign = 'center';
+  const B = (0.5 + 3.4 * fill) * LH;               // billow depth
+  const curve = x => {
+    const t = x / L;
+    const flap = luff * Math.sin(now / 70 + t * 5) * 0.55 * LH;
+    return -(B * (1 - luff * 0.8) * (1 - t * t) + flap * (1 - t * t));
+  };
+
+  // sail seams: fainter curves inside the cloth give it shape
+  ctx.shadowBlur = 0;
+  for (const f of [0.35, 0.68]) {
+    ctx.fillStyle = `rgba(255,240,200,${0.16 + 0.3 * fill})`;
+    for (let x = -L * 0.92; x <= L * 0.92; x += CW * 0.9) ctx.fillText('·', x, curve(x) * f);
+  }
+  // the yard
+  ctx.fillStyle = '#c9a56a';
+  ctx.fillRect(-L, -1, 2 * L, 2);
+  // the cloth edge
+  ctx.shadowColor = `rgba(255,240,200,${0.25 + 0.45 * fill})`;
+  ctx.shadowBlur = 4 + 10 * fill;
+  ctx.fillStyle = luff > 0.6 ? '#cfc6ae' : '#fff0c8';
+  for (let x = -L; x <= L + 0.1; x += CW * 0.7) {
+    const y = curve(x), sl = (curve(x + 1) - y);
+    ctx.fillText(Math.abs(sl) < 0.3 ? '-' : sl > 0 ? '\\' : '/', x, y);
+  }
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#c9a56a';
+  ctx.fillText('o', -L, 0); ctx.fillText('o', L, 0);
+  ctx.restore();
+
+  // Pennant at the masthead streams downwind
+  const mwx = ship.x + Math.cos(ship.a) * (mx) - Math.sin(ship.a) * my;
+  const mwy = ship.y + Math.sin(ship.a) * (mx) + Math.cos(ship.a) * my;
+  ctx.fillStyle = '#ff6b5b';
+  for (let i = 1; i <= 3; i++) {
+    const w = Math.sin(now / 90 - i) * 2.5 * i;
+    ctx.globalAlpha = 1 - i * 0.22;
+    ctx.fillText('~', mwx + wdx * CW * 1.1 * i - wdy * w, mwy + wdy * CW * 1.1 * i + wdx * w);
+  }
+  ctx.globalAlpha = 1;
+
+  // Readout
+  if (now - hudT > 150) {
+    hudT = now;
+    elWS.textContent = Math.round(8 + WS * 12);
+    elBS.textContent = (sp * 1.6).toFixed(1);
+    elArrow.style.transform = `rotate(${(WD - Math.PI / 2) * 180 / Math.PI}deg)`;
+    elPos.textContent = dist < 30 && sp < 0.3 ? 'hove to' : pointName(th);
+    elPos.className = th < NOGO && dist >= 30 ? 'irons' : '';
+  }
+
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
+}
 </script>
 </body>
 </html>
