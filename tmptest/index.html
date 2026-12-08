@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ASCII Ship</title>
-<meta name="claude:search" content="An all-black page where an ASCII-art sailboat, seen from above, sails after your cursor or finger under a shifting wind. Its square sail fills and billows with the wind and flaps when the boat points too close to it, so going upwind means zig-zagging and tacking. It leaves a spreading wake of text characters, like a terminal sailing toy or screensaver.">
+<meta name="claude:search" content="An all-black, endlessly repeating night sea drawn in ASCII text, with an ASCII sailboat seen from above that you steer with the cursor, a finger or the arrow keys. A shifting wind fills or luffs the square sail, so going upwind means tacking; the boat leaves a text wake and can run aground on little ASCII islands with palm trees and lighthouses. Zoom in and out with the scroll wheel, a pinch or on-screen buttons, like a terminal sailing game.">
 <style>
 /* VOICE: quiet, nocturnal, playful
-   IDEA: a terminal screen at sea, at night, with real wind
-   PICTURE: the boat, its billowing sail and its wake fill the whole screen
-   COLOUR and TYPE: pure black, white hull, cream sail, grey-cyan wake; monospace
-   LAYOUT: one full-screen canvas, a small wind readout top left, a hint at the bottom */
+   IDEA: a terminal screen at sea, at night: a chart you sail across
+   PICTURE: the boat, its sail, its wake and the islands fill the whole screen
+   COLOUR and TYPE: pure black, white hull, cream sail, grey-cyan water, sand and green islands; monospace
+   LAYOUT: one full-screen canvas, readout top left, zoom buttons bottom right, hint at the bottom */
 :root{color-scheme:dark}
 html,body{margin:0;height:100%;background:#000;overflow:hidden}
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
@@ -19,34 +19,48 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="An ASCII sailboat following the pointer under a shifting wind"></canvas>
+<canvas id="c" aria-label="An ASCII sailboat on an endless night sea with islands"></canvas>
 
 <style>
-#hud{position:fixed;top:max(14px,env(safe-area-inset-top));left:16px;color:#8a9ba2;pointer-events:none;white-space:pre}
+#hud{position:fixed;top:max(10px,env(safe-area-inset-top));left:10px;padding:6px 10px;border-radius:8px;background:rgba(0,0,0,.72);color:#8a9ba2;pointer-events:none;white-space:pre}
 #hud b{color:#e9eef0;font-weight:400}
-#arrow{display:inline-block;color:#fff0c8;transition:transform .3s}
+#arrow{display:inline-block;color:#fff0c8}
 #pos{color:#fff0c8}
-#pos.irons{color:#ff7a6b}
-#hint{position:fixed;left:16px;right:16px;bottom:max(22px,env(safe-area-inset-bottom));text-align:center;color:#5a6a70;pointer-events:none;transition:opacity 1s}
+#pos.warn{color:#ff7a6b}
+#hint{position:fixed;left:10px;right:80px;padding:4px 8px;background:rgba(0,0,0,.6);border-radius:6px;width:fit-content;bottom:max(22px,env(safe-area-inset-bottom));color:#5a6a70;pointer-events:none;transition:opacity 1s}
 #hint.off{opacity:0}
+#zoom{position:fixed;right:16px;bottom:max(16px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+#zoom button{width:44px;height:44px;border-radius:50%;border:1px solid #2a363b;background:#05090b;color:#cfd8dc;font:20px/1 ui-monospace,Menlo,monospace;cursor:pointer}
+#zoom button:hover{border-color:#5a6a70;color:#fff}
+#zoom button:focus-visible{outline:2px solid #fff0c8;outline-offset:2px}
 </style>
-<div id="hud" class="mono">wind <span id="arrow">↓</span> <b id="ws">12</b> kn
-boat <b id="bs">0.0</b> kn
+<div id="hud" class="mono">wind   <span id="arrow">↓</span> <b id="ws">12</b> kn
+boat   <b id="bs">0.0</b> kn
+course <b id="crs">090</b>°
+zoom   <b id="zm">1.0</b>×
 <span id="pos">—</span></div>
-<div id="hint" class="mono">steer with your cursor or finger · you can't sail straight into the wind — zig-zag to tack upwind</div>
+<div id="hint" class="mono">steer with cursor or finger · ←/→ dial a course, ↓ drops sail · scroll, pinch or +/− to zoom · zig-zag to sail upwind</div>
+<div id="zoom">
+  <button id="zin" type="button" aria-label="Zoom in">+</button>
+  <button id="zout" type="button" aria-label="Zoom out">−</button>
+</div>
 
 <script>
 {
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
 const $ = id => document.getElementById(id);
-const hint = $('hint'), elWS = $('ws'), elBS = $('bs'), elPos = $('pos'), elArrow = $('arrow');
+const hint = $('hint'), elWS = $('ws'), elBS = $('bs'), elPos = $('pos'), elArrow = $('arrow'), elCrs = $('crs'), elZm = $('zm');
 const FONT = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
-const TAU = Math.PI * 2;
+const TAU = Math.PI * 2, DEG = Math.PI / 180;
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 let W = 0, H = 0, dpr = 1;
 
+ctx.font = '100px ' + FONT;
+const MR = ctx.measureText('M').width / 100;     // monospace advance per px of font size
+
+// ---------- The boat (world units) ----------
 // Top-down hull, bow pointing right (+x). The mast (+) sits at col 29, row 4.
 const SHIP = [
   "    .-----------------------------------.",
@@ -62,38 +76,135 @@ const SHIP = [
 const COLS = Math.max(...SHIP.map(l => l.length));
 const COL = { '(': '#c9a56a', ')': '#c9a56a', '=': '#c9a56a', '@': '#e0b86a', '+': '#ffd27a', 'O': '#e0b86a',
   '#': '#d9b97a', '[': '#8a9aa1', ']': '#8a9aa1', ':': '#5f7078', 'o': '#ffd27a' };
-let SIZE = 13, LH = 14, CW = 8, SHIP_W = 0, SHIP_H = 0, HULL_H = 0;
+const SIZE = 4.2, LH = SIZE * 1.15, CW = SIZE * MR;
+const SHIP_W = COLS * CW, SHIP_H = SHIP.length * LH, HULL_H = 8 * LH;
+
+// ---------- Islands: one 4200-unit tile of islands that repeats forever ----------
+const T = 4200;
+const wrapT = v => v - T * Math.round(v / T);
+const mulberry = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const rng = mulberry(20261208);
+const IF = 8, ICW = IF * MR, ILH = IF * 1.15;
+
+const makeIsland = (x, y, R) => {
+  const harm = [1, 2, 3, 4, 5].map(i => ({ i, a: (0.2 / i) * (0.4 + rng()), p: rng() * TAU }));
+  const rf = th => R * Math.max(0.35, 1 + harm.reduce((s, h) => s + h.a * Math.sin(h.i * th + h.p), 0));
+  let Rmax = 0;
+  for (let k = 0; k < 64; k++) Rmax = Math.max(Rmax, rf(k / 64 * TAU));
+  const E = Rmax * 1.35 + 10;
+  const layers = {};
+  const add = (col, px, py, ch) => (layers[col] ||= []).push(px, py, ch);
+  const tall = R > 140;
+  for (let py = -E; py <= E; py += ILH) {
+    for (let px = -E; px <= E; px += ICW) {
+      const d = Math.hypot(px, py) / rf(Math.atan2(py, px));
+      const q = rng();
+      if (d > 1.32) continue;
+      if (d > 1.0) {                               // shallows and surf
+        if (d < 1.12 && q < 0.55) add('#3f8a90', px, py, q < 0.3 ? '~' : '-');
+        else if (q < 0.22) add('#24585f', px, py, '~');
+      } else if (d > 0.86) add('#d9c38f', px, py, q < 0.55 ? '.' : ':');          // beach
+      else if (d > 0.58) {                         // grass, palms, the odd hut
+        if (q < 0.06) add('#6fc46a', px, py, 'T');
+        else if (q < 0.075) add('#c9a56a', px, py, 'n');
+        else if (q < 0.6) add('#7fae63', px, py, ',\'"`'[Math.floor(q * 40) % 4]);
+      } else if (tall && d < 0.13) add('#e3dfd6', px, py, 'A');                   // peak
+      else if (tall && d < 0.32) add('#a39d92', px, py, '^');                      // hills
+      else add('#4f9a58', px, py, '*&%#'[Math.floor(q * 40) % 4]);                // forest
+    }
+  }
+  const lay = Object.entries(layers);
+  // Pre-render a sprite for zoomed-out views
+  const SPR = Math.min(1.8, 1400 / (2 * E));
+  const spr = document.createElement('canvas');
+  spr.width = spr.height = Math.ceil(2 * E * SPR);
+  const g = spr.getContext('2d');
+  g.scale(SPR, SPR); g.translate(E, E);
+  g.font = IF + 'px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const [col, a] of lay) { g.fillStyle = col; for (let i = 0; i < a.length; i += 3) g.fillText(a[i + 2], a[i], a[i + 1]); }
+  // Some islands have a lighthouse on the shore
+  let lh = null;
+  if (rng() < 0.6) { const th = rng() * TAU, r = rf(th) * 0.9; lh = { x: Math.cos(th) * r, y: Math.sin(th) * r, ph: rng() * TAU }; }
+  return { x, y, R, rf, E, lay, spr, lh };
+};
+
+const islands = [];
+const wdist = (ax, ay, bx, by) => Math.hypot(wrapT(ax - bx), wrapT(ay - by));
+for (let tries = 0; islands.length < 14 && tries < 600; tries++) {
+  const R = 45 + Math.pow(rng(), 1.7) * 250;
+  const x = rng() * T, y = rng() * T;
+  if (wdist(x, y, 0, 0) < R * 1.6 + 450) continue;
+  if (islands.some(o => wdist(x, y, o.x, o.y) < (R + o.R) * 1.5 + 220)) continue;
+  islands.push(makeIsland(x, y, R));
+}
+
+// ---------- State ----------
+const ship = { x: 0, y: 0, a: 0, s: 0.6, fill: 0.5 };
+const cam = { x: 0, y: 0 };
+let Z = 1, zT = 1;
+let mode = 'key', course = 0, sails = 1;          // start on a beam reach heading east
+let ptr = null;                                   // last steering pointer, in screen px
+let aground = false;
 
 const resize = () => {
   dpr = Math.min(window.devicePixelRatio || 1, 2);
   W = innerWidth; H = innerHeight;
   cv.width = W * dpr; cv.height = H * dpr;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  SIZE = clamp(W / 330, 2.6, 4.2); LH = SIZE * 1.15;
-  ctx.font = SIZE + 'px ' + FONT;
-  CW = ctx.measureText('M').width;
-  SHIP_W = COLS * CW; SHIP_H = SHIP.length * LH; HULL_H = 8 * LH;
 };
 resize();
 addEventListener('resize', resize);
 
-const ship = { x: W / 2, y: H * 0.6, a: 0, s: 0, fill: 0 };
-const target = { x: W * 0.75, y: H * 0.6 };
-let moved = false;
-const setTarget = (x, y) => {
-  target.x = x; target.y = y;
-  if (!moved) { moved = true; setTimeout(() => hint.classList.add('off'), 9000); }
-};
-addEventListener('pointermove', e => setTarget(e.clientX, e.clientY));
-addEventListener('pointerdown', e => setTarget(e.clientX, e.clientY));
-addEventListener('touchmove', e => { const t = e.touches[0]; if (t) setTarget(t.clientX, t.clientY); }, { passive: true });
+// ---------- Input ----------
+let interacted = false;
+const touched = () => { if (!interacted) { interacted = true; setTimeout(() => hint.classList.add('off'), 14000); } };
+const pts = new Map();
+let pinch = null;
+cv.addEventListener('pointerdown', e => {
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 2) {
+    const [a, b] = [...pts.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: zT };
+  } else { ptr = { x: e.clientX, y: e.clientY }; mode = 'ptr'; }
+  touched();
+});
+cv.addEventListener('pointermove', e => {
+  if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pts.size >= 2) {
+    const [a, b] = [...pts.values()];
+    zT = clamp(pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / Math.max(10, pinch.d), 0.15, 5);
+    return;
+  }
+  if (e.pointerType === 'mouse' || pts.has(e.pointerId)) {
+    if (mode === 'key' && ptr && Math.hypot(e.clientX - ptr.x, e.clientY - ptr.y) < 6) return;
+    ptr = { x: e.clientX, y: e.clientY }; mode = 'ptr'; touched();
+  }
+});
+const lift = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
+cv.addEventListener('pointerup', lift);
+cv.addEventListener('pointercancel', lift);
+cv.addEventListener('wheel', e => { e.preventDefault(); zT = clamp(zT * Math.exp(-e.deltaY * 0.0015), 0.15, 5); touched(); }, { passive: false });
+$('zin').addEventListener('click', () => { zT = clamp(zT * 1.5, 0.15, 5); touched(); });
+$('zout').addEventListener('click', () => { zT = clamp(zT / 1.5, 0.15, 5); touched(); });
 
-// Wind: mostly from the top of the screen, slowly veering and gusting
+const keys = new Set();
+addEventListener('keydown', e => {
+  const k = e.key;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'a', 'd', 'w', 's'].includes(k)) {
+    e.preventDefault();
+    if (mode !== 'key') { course = ship.a; mode = 'key'; }
+    keys.add(k); touched();
+    if (k === 'ArrowUp' || k === 'w') sails = 1;
+    if (k === 'ArrowDown' || k === 's') sails = 0;
+  }
+  if (k === '+' || k === '=') zT = clamp(zT * 1.25, 0.15, 5);
+  if (k === '-' || k === '_') zT = clamp(zT / 1.25, 0.15, 5);
+});
+addEventListener('keyup', e => keys.delete(e.key));
+
+// ---------- Wind ----------
 const windFrom = t => -Math.PI / 2 + 0.45 * Math.sin(t / 23000) + 0.15 * Math.sin(t / 7300);
 const windStr = t => clamp(0.78 + 0.16 * Math.sin(t / 3100) * Math.sin(t / 7700 + 1) + 0.06 * Math.sin(t / 900), 0.45, 1);
-
-// Sailing polar: how fast the boat goes at each angle off the wind (radians)
-const DEG = Math.PI / 180, NOGO = 48 * DEG;
+const NOGO = 48 * DEG;
 const polar = th => {
   if (th < NOGO) return 0;
   if (th < 65 * DEG) return 0.75 * (th - NOGO) / (17 * DEG);
@@ -103,106 +214,155 @@ const polar = th => {
 };
 const pointName = th =>
   th < NOGO ? 'in irons — turn away from the wind' :
-  th < 65 * DEG ? 'close-hauled' :
-  th < 110 * DEG ? 'beam reach' :
-  th < 155 * DEG ? 'broad reach' : 'running';
+  th < 65 * DEG ? 'close-hauled' : th < 110 * DEG ? 'beam reach' : th < 155 * DEG ? 'broad reach' : 'running';
 
-// Wake particles
+// ---------- Wake and wind streaks ----------
 const parts = [];
-const MAX = 2200;
+const MAX = 2600;
 const WAKE = ['≈', '~', '~', '-', '-', '.', '.', '·'];
 const FOAM = ['*', '°', 'o', '.', '·'];
 const spawn = (x, y, vx, vy, life, set, hue) => {
   if (parts.length >= MAX) parts.shift();
   parts.push({ x, y, vx, vy, t: 0, life, set, hue });
 };
-
-// Wind streaks drifting across the water
-const streaks = Array.from({ length: 55 }, () => ({
-  x: Math.random(), y: Math.random(), k: 0.5 + Math.random() * 0.8, p: Math.random() * TAU
-}));
+const streaks = Array.from({ length: 60 }, () => ({ u: Math.random(), v: Math.random(), k: 0.5 + Math.random() * 0.8, p: Math.random() * TAU }));
+const hash = (i, j) => { const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return s - Math.floor(s); };
 
 let last = performance.now(), hudT = 0;
 const loop = now => {
   const dt = Math.min((now - last) / 16.67, 3);
   last = now;
+  Z += (zT - Z) * Math.min(1, 0.18 * dt);
 
-  const WF = windFrom(now), WS = windStr(now), WD = WF + Math.PI; // WD = direction the wind blows toward
+  const WF = windFrom(now), WS = windStr(now), WD = WF + Math.PI;
   const wdx = Math.cos(WD), wdy = Math.sin(WD);
 
-  // Steering: rudder bites better with speed, but always turns a little
-  const dx = target.x - ship.x, dy = target.y - ship.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist > 24) {
-    const d = wrap(Math.atan2(dy, dx) - ship.a);
-    const turn = (0.014 + 0.03 * Math.min(1, ship.s / 2.5)) * dt;
-    ship.a = wrap(ship.a + clamp(d, -turn, turn));
+  // ----- Steering -----
+  let want = course, ease = sails;
+  if (mode === 'ptr' && ptr) {
+    const sx = W / 2 + (ship.x - cam.x) * Z, sy = H / 2 + (ship.y - cam.y) * Z;
+    const d = Math.hypot(ptr.x - sx, ptr.y - sy);
+    if (d > 18) want = Math.atan2(ptr.y - sy, ptr.x - sx); else want = ship.a;
+    ease = clamp((d - 22) / 110, 0, 1);
+  } else {
+    if (keys.has('ArrowLeft') || keys.has('a')) course -= 0.03 * dt;
+    if (keys.has('ArrowRight') || keys.has('d')) course += 0.03 * dt;
+    want = course;
   }
+  const dA = wrap(want - ship.a);
+  const turn = (0.012 + 0.026 * Math.min(1, ship.s / 1.3)) * dt;
+  ship.a = wrap(ship.a + clamp(dA, -turn, turn));
 
-  // Speed from the polar, with momentum so a tack carries through the wind
   const th = Math.abs(wrap(ship.a - WF));
-  const ease = Math.min(1, dist / 140);          // ease the sheets as you arrive
-  const want = 4.6 * clamp(SIZE / 6, 0.45, 0.75) * WS * polar(th) * ease;
-  ship.s += (want - ship.s) * (want > ship.s ? 0.018 : 0.012) * dt;
+  const target = 2.5 * WS * polar(th) * ease;
+  ship.s += (target - ship.s) * (target > ship.s ? 0.018 : 0.012) * dt;
   ship.fill += (polar(th) * WS * ease - ship.fill) * 0.08 * dt;
 
   const fx = Math.cos(ship.a), fy = Math.sin(ship.a);
   const px = -fy, py = fx;
-  const drift = 0.22 * WS;                         // leeway: the wind pushes the boat sideways
-  ship.x = clamp(ship.x + (fx * ship.s + wdx * drift) * dt, 30, W - 30);
-  ship.y = clamp(ship.y + (fy * ship.s + wdy * drift) * dt, 30, H - 30);
+  const drift = 0.12 * WS;
+  ship.x += (fx * ship.s + wdx * drift) * dt;
+  ship.y += (fy * ship.s + wdy * drift) * dt;
+
+  // ----- Running aground -----
+  aground = false;
+  for (const isl of islands) {
+    const dx = wrapT(ship.x - isl.x), dy = wrapT(ship.y - isl.y);
+    const dd = Math.hypot(dx, dy);
+    if (dd > isl.E + SHIP_W) continue;
+    const edge = isl.rf(Math.atan2(dy, dx)) * 1.0 + HULL_H * 0.5;
+    if (dd < edge) {
+      ship.x += dx / dd * (edge - dd); ship.y += dy / dd * (edge - dd);
+      ship.s *= Math.pow(0.86, dt); aground = true;
+    }
+  }
+  cam.x += (ship.x - cam.x) * Math.min(1, 0.25 * dt);
+  cam.y += (ship.y - cam.y) * Math.min(1, 0.25 * dt);
   const sp = ship.s;
 
-  // Wake
-  const n = sp * 0.9 * dt;
+  // ----- Wake -----
+  const n = sp * 0.8 * dt;
   const count = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
   const sternX = ship.x - fx * SHIP_W * 0.5, sternY = ship.y - fy * SHIP_W * 0.5;
   const bowX = ship.x + fx * SHIP_W * 0.42, bowY = ship.y + fy * SHIP_W * 0.42;
   for (let i = 0; i < count; i++) {
     for (const side of [1, -1]) {
-      const out = (0.55 + Math.random() * 0.5) * (0.35 + sp * 0.12);
-      const back = 0.15 + Math.random() * 0.25;
+      const out = (0.55 + Math.random() * 0.5) * (0.2 + sp * 0.16);
+      const back = 0.1 + Math.random() * 0.18;
       spawn(bowX + px * side * HULL_H * 0.45, bowY + py * side * HULL_H * 0.45,
-        px * side * out - fx * back, py * side * out - fy * back, 110 + Math.random() * 70, WAKE, 1);
+        px * side * out - fx * back, py * side * out - fy * back, 170 + Math.random() * 90, WAKE, 1);
       spawn(sternX + px * side * HULL_H * 0.4, sternY + py * side * HULL_H * 0.4,
-        px * side * out * 0.7 - fx * back, py * side * out * 0.7 - fy * back, 90 + Math.random() * 60, WAKE, 1);
+        px * side * out * 0.7 - fx * back, py * side * out * 0.7 - fy * back, 140 + Math.random() * 70, WAKE, 1);
     }
     const j = (Math.random() - 0.5) * HULL_H * 0.5;
     spawn(sternX + px * j, sternY + py * j,
-      -fx * (0.3 + Math.random() * 0.4) + (Math.random() - 0.5) * 0.3,
-      -fy * (0.3 + Math.random() * 0.4) + (Math.random() - 0.5) * 0.3, 70 + Math.random() * 50, FOAM, 0);
+      -fx * (0.2 + Math.random() * 0.3) + (Math.random() - 0.5) * 0.2,
+      -fy * (0.2 + Math.random() * 0.3) + (Math.random() - 0.5) * 0.2, 90 + Math.random() * 60, FOAM, 0);
   }
 
-  // ---- Draw ----
+  // ================= Draw =================
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
-  ctx.font = Math.max(SIZE * 1.5, 6) + 'px ' + FONT;   // water stays readable when the boat is tiny
+  ctx.setTransform(dpr * Z, 0, 0, dpr * Z, dpr * (W / 2 - cam.x * Z), dpr * (H / 2 - cam.y * Z));
+  const vw = W / Z, vh = H / Z, L0 = cam.x - vw / 2, T0 = cam.y - vh / 2;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Wind streaks
-  for (const s of streaks) {
-    s.x += wdx * 0.0016 * s.k * WS * dt; s.y += wdy * 0.0016 * s.k * WS * dt * (W / H);
-    if (s.x < -0.05) s.x += 1.1; if (s.x > 1.05) s.x -= 1.1;
-    if (s.y < -0.05) s.y += 1.1; if (s.y > 1.05) s.y -= 1.1;
-    s.p += 0.012 * dt;
-    const a = (0.08 + 0.12 * WS) * (0.5 + 0.5 * Math.sin(s.p));
-    ctx.save();
-    ctx.translate(s.x * W, s.y * H);
-    ctx.rotate(WD);
-    ctx.fillStyle = `rgba(140,170,180,${a})`;
-    ctx.fillText(s.k > 0.9 ? '- -- -' : '-  -', 0, 0);
-    ctx.restore();
+  // Sea marks: faint fixed dots so you can feel the boat moving
+  const G = 150;
+  ctx.font = Math.max(SIZE * 1.6, 8 / Z) + 'px ' + FONT;
+  ctx.fillStyle = 'rgba(120,150,160,0.16)';
+  for (let i = Math.floor(L0 / G); i <= Math.floor((L0 + vw) / G); i++)
+    for (let j = Math.floor(T0 / G); j <= Math.floor((T0 + vh) / G); j++)
+      ctx.fillText(hash(i, j) < 0.5 ? '.' : '·', i * G + hash(j, i) * G, j * G + hash(i + 7, j) * G);
+
+  // Islands (and their repeats)
+  const live = Z > 1.7;
+  for (const isl of islands) {
+    for (let ox = Math.ceil((L0 - isl.E - isl.x) / T); ox * T + isl.x - isl.E < L0 + vw; ox++) {
+      for (let oy = Math.ceil((T0 - isl.E - isl.y) / T); oy * T + isl.y - isl.E < T0 + vh; oy++) {
+        const ix = isl.x + ox * T, iy = isl.y + oy * T;
+        if (ix + isl.E < L0 || iy + isl.E < T0) continue;
+        if (live) {
+          ctx.font = IF + 'px ' + FONT;
+          const l = L0 - ix - ICW, r = L0 + vw - ix + ICW, t = T0 - iy - ILH, b = T0 + vh - iy + ILH;
+          for (const [col, a] of isl.lay) {
+            ctx.fillStyle = col;
+            for (let i = 0; i < a.length; i += 3) {
+              const x = a[i], y = a[i + 1];
+              if (x > l && x < r && y > t && y < b) ctx.fillText(a[i + 2], ix + x, iy + y);
+            }
+          }
+        } else {
+          ctx.drawImage(isl.spr, ix - isl.E, iy - isl.E, 2 * isl.E, 2 * isl.E);
+        }
+        if (isl.lh) {                                 // lighthouse with a sweeping beam
+          const lx = ix + isl.lh.x, ly = iy + isl.lh.y, ang = now / 1400 + isl.lh.ph, BL = 420;
+          const gr = ctx.createRadialGradient(lx, ly, 0, lx, ly, BL);
+          gr.addColorStop(0, 'rgba(255,236,180,0.28)'); gr.addColorStop(1, 'rgba(255,236,180,0)');
+          ctx.fillStyle = gr;
+          ctx.beginPath(); ctx.moveTo(lx, ly); ctx.arc(lx, ly, BL, ang - 0.12, ang + 0.12); ctx.closePath(); ctx.fill();
+          ctx.font = IF * 1.3 + 'px ' + FONT;
+          ctx.fillStyle = '#f4f7f8'; ctx.fillText('I', lx, ly);
+          ctx.shadowColor = '#ffe9a8'; ctx.shadowBlur = 14;
+          ctx.fillStyle = '#ffe9a8'; ctx.beginPath(); ctx.arc(lx, ly - IF * 0.6, 2.2, 0, TAU); ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+    }
   }
 
   // Wake particles
-  const drag = Math.pow(0.975, dt);
+  ctx.font = Math.max(SIZE * 1.5, 5 / Z) + 'px ' + FONT;
+  const drag = Math.pow(0.982, dt);
   for (let i = parts.length - 1; i >= 0; i--) {
     const p = parts[i];
     p.t += dt;
     if (p.t >= p.life) { parts.splice(i, 1); continue; }
     p.vx *= drag; p.vy *= drag;
     p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.x < L0 - 20 || p.x > L0 + vw + 20 || p.y < T0 - 20 || p.y > T0 + vh + 20) continue;
     const k = p.t / p.life;
     const ch = p.set[Math.min(p.set.length - 1, Math.floor(k * p.set.length))];
     const a = (1 - k) * (k < 0.08 ? k / 0.08 : 1);
@@ -212,8 +372,23 @@ const loop = now => {
     ctx.fillText(ch, p.x, p.y);
   }
 
-  // Boat
-  const heel = Math.sin(now / 650) * 0.025 * (1 - Math.min(1, sp / 2));
+  // Wind streaks, kept in a window that travels with the camera
+  ctx.font = Math.max(SIZE * 1.6, 8 / Z) + 'px ' + FONT;
+  for (const s of streaks) {
+    s.u += wdx * 0.0016 * s.k * WS * dt * (H / W); s.v += wdy * 0.0016 * s.k * WS * dt;
+    s.p += 0.012 * dt;
+    const x = L0 + ((((s.u * W - (cam.x * Z) * 0.35) % W) + W) % W) / Z;
+    const y = T0 + ((((s.v * H - (cam.y * Z) * 0.35) % H) + H) % H) / Z;
+    const a = (0.08 + 0.12 * WS) * (0.5 + 0.5 * Math.sin(s.p));
+    ctx.save();
+    ctx.translate(x, y); ctx.rotate(WD);
+    ctx.fillStyle = `rgba(140,170,180,${a})`;
+    ctx.fillText(s.k > 0.9 ? '- -- -' : '-  -', 0, 0);
+    ctx.restore();
+  }
+
+  // ----- Boat -----
+  const heel = Math.sin(now / 650) * 0.025 * (1 - Math.min(1, sp / 1.2));
   ctx.save();
   ctx.translate(ship.x, ship.y);
   ctx.rotate(ship.a + heel);
@@ -224,21 +399,8 @@ const loop = now => {
 
   ctx.fillStyle = '#000';
   ctx.beginPath();
-  ctx.moveTo(gx(4.5), gy(0));
-  ctx.lineTo(gx(40.5), gy(0));
-  ctx.lineTo(gx(48), gy(1));
-  ctx.lineTo(gx(54), gy(2));
-  ctx.lineTo(gx(58), gy(3));
-  ctx.lineTo(gx(59.4), gy(4));
-  ctx.lineTo(gx(58), gy(5));
-  ctx.lineTo(gx(54), gy(6));
-  ctx.lineTo(gx(48), gy(7));
-  ctx.lineTo(gx(40.5), gy(8));
-  ctx.lineTo(gx(4.5), gy(8));
-  ctx.lineTo(gx(2.5), gy(6.5));
-  ctx.lineTo(gx(1.3), gy(5));
-  ctx.lineTo(gx(1.3), gy(3));
-  ctx.lineTo(gx(2.5), gy(1.5));
+  [[4.5, 0], [40.5, 0], [48, 1], [54, 2], [58, 3], [59.4, 4], [58, 5], [54, 6], [48, 7], [40.5, 8], [4.5, 8], [2.5, 6.5], [1.3, 5], [1.3, 3], [2.5, 1.5]]
+    .forEach(([c, r], i) => i ? ctx.lineTo(gx(c), gy(r)) : ctx.moveTo(gx(c), gy(r)));
   ctx.closePath(); ctx.fill();
 
   ctx.shadowColor = 'rgba(180,220,235,0.35)';
@@ -252,43 +414,37 @@ const loop = now => {
     }
   });
 
-  // Navigation lights: red to port, green to starboard, blinking white astern
   for (const [c, r, col, a] of [
     [50, 2.2, '#ff4d4d', 1], [50, 5.8, '#3dff8a', 1],
     [-1, 4, '#ffffff', Math.sin(now / 350) > 0.6 ? 1 : 0.15]]) {
     ctx.globalAlpha = a; ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 12;
-    ctx.beginPath(); ctx.arc(gx(c), gy(r), Math.max(0.9, SIZE * 0.28), 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(gx(c), gy(r), Math.max(1.2, 2.4 / Z), 0, TAU); ctx.fill();
   }
   ctx.globalAlpha = 1;
 
-  // Square sail on a yard through the mast. The yard swings to face the wind,
-  // and the cloth billows downwind in proportion to how full the sail is.
+  // Square sail on a yard through the mast: swings to face the wind, billows when full
   const mx = gx(29.5), my = gy(4);
-  const rel = wrap(WD - ship.a);                    // wind direction relative to the hull
+  const rel = wrap(WD - ship.a);
   const normal = clamp(rel * 0.5, -65 * DEG, 65 * DEG);
-  const L = HULL_H * 0.5 + 3.6 * LH;                // half-span: hangs well past both sides
+  const L = HULL_H * 0.5 + 3.6 * LH;
   const fill = ship.fill;
-  const luff = 1 - Math.min(1, fill / 0.35);        // 1 = flapping, 0 = drawing nicely
+  const luff = 1 - Math.min(1, fill / 0.35);
   ctx.translate(mx, my);
-  ctx.rotate(normal + Math.PI / 2);                 // +x runs along the yard
+  ctx.rotate(normal + Math.PI / 2);
   ctx.textAlign = 'center';
-  const B = (0.6 + 4.2 * fill) * LH;               // billow depth
+  const B = (0.6 + 4.2 * fill) * LH;
   const curve = x => {
     const t = x / L;
     const flap = luff * Math.sin(now / 70 + t * 5) * 0.55 * LH;
     return -(B * (1 - luff * 0.8) * (1 - t * t) + flap * (1 - t * t));
   };
-
-  // sail seams: fainter curves inside the cloth give it shape
   ctx.shadowBlur = 0;
   for (const f of [0.35, 0.68]) {
     ctx.fillStyle = `rgba(255,240,200,${0.16 + 0.3 * fill})`;
     for (let x = -L * 0.92; x <= L * 0.92; x += CW * 0.9) ctx.fillText('·', x, curve(x) * f);
   }
-  // the yard
   ctx.fillStyle = '#c9a56a';
-  ctx.fillRect(-L, -1, 2 * L, 2);
-  // the cloth edge
+  ctx.fillRect(-L, -0.6, 2 * L, 1.2);
   ctx.shadowColor = `rgba(255,240,200,${0.25 + 0.45 * fill})`;
   ctx.shadowBlur = 4 + 10 * fill;
   ctx.fillStyle = luff > 0.6 ? '#cfc6ae' : '#fff0c8';
@@ -301,25 +457,29 @@ const loop = now => {
   ctx.fillText('o', -L, 0); ctx.fillText('o', L, 0);
   ctx.restore();
 
-  // Pennant at the masthead streams downwind
-  const mwx = ship.x + Math.cos(ship.a) * (mx) - Math.sin(ship.a) * my;
-  const mwy = ship.y + Math.sin(ship.a) * (mx) + Math.cos(ship.a) * my;
+  // Pennant streams downwind from the mast
+  const mwx = ship.x + Math.cos(ship.a) * mx - Math.sin(ship.a) * my;
+  const mwy = ship.y + Math.sin(ship.a) * mx + Math.cos(ship.a) * my;
+  ctx.font = SIZE * 1.4 + 'px ' + FONT;
   ctx.fillStyle = '#ff6b5b';
   for (let i = 1; i <= 3; i++) {
-    const w = Math.sin(now / 90 - i) * 2.5 * i;
+    const w = Math.sin(now / 90 - i) * 1.2 * i;
     ctx.globalAlpha = 1 - i * 0.22;
-    ctx.fillText('~', mwx + wdx * CW * 1.1 * i - wdy * w, mwy + wdy * CW * 1.1 * i + wdx * w);
+    ctx.fillText('~', mwx + wdx * CW * 1.6 * i - wdy * w, mwy + wdy * CW * 1.6 * i + wdx * w);
   }
   ctx.globalAlpha = 1;
 
-  // Readout
+  // ----- Readout -----
   if (now - hudT > 150) {
     hudT = now;
     elWS.textContent = Math.round(8 + WS * 12);
-    elBS.textContent = (sp * 1.6).toFixed(1);
-    elArrow.style.transform = `rotate(${(WD - Math.PI / 2) * 180 / Math.PI}deg)`;
-    elPos.textContent = dist < 30 && sp < 0.3 ? 'hove to' : pointName(th);
-    elPos.className = th < NOGO && dist >= 30 ? 'irons' : '';
+    elBS.textContent = (sp * 3).toFixed(1);
+    elCrs.textContent = String(Math.round(((ship.a / DEG + 90) % 360 + 360) % 360)).padStart(3, '0');
+    elZm.textContent = Z.toFixed(1);
+    elArrow.style.transform = `rotate(${(WD - Math.PI / 2) / DEG}deg)`;
+    const stopped = ease < 0.05;
+    elPos.textContent = aground ? 'aground — steer off the beach' : stopped ? (sp < 0.15 ? 'hove to' : 'sail down') : pointName(th);
+    elPos.className = aground || (th < NOGO && !stopped) ? 'warn' : '';
   }
 
   requestAnimationFrame(loop);
