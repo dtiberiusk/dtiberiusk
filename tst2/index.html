@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<title>Goon Caption Overlay</title>
+<title>Overlay Tool</title>
 <style>
 * { box-sizing: border-box; }
 body {
@@ -142,11 +142,12 @@ button:active { opacity: 0.8; }
   </div>
 
   <div class="length-tabs">
-    <button class="active" data-len="short">Short (500+)</button>
-    <button data-len="medium">Medium (500+)</button>
-    <button data-len="long">Long (500+)</button>
+    <button class="active" data-len="short">Short</button>
+    <button data-len="medium">Medium</button>
+    <button data-len="long">Long</button>
   </div>
   <div class="presets" id="presets"></div>
+  <button id="loadMore" style="width:100%; margin-bottom:12px;">Load More</button>
 
   <div class="preview-wrap" id="previewWrap">
     <img id="previewImg" alt="Upload an image">
@@ -157,116 +158,49 @@ button:active { opacity: 0.8; }
   </div>
 </div>
 
+<script src="captions.js"></script>
 <script>
-// Generate large sets of captions
-const shortBases = ["PATHETIC", "WORTHLESS", "BRAINDEAD", "USELESS", "DENIED", "DEGRADED", "MINDLESS", "PATHETIC", "LOSER", "BETA", "SISSY", "CUCK", "EDGE", "GOON", "DRIPPING", "EMPTY", "STUPID", "ADDICTED", "BROKEN", "OWNED"];
-const shortMids = ["GOON", "EDGE", "SLUT", "BETA", "LOSER", "PUMP", "DRIP", "MIND", "BRAIN", "COCK", "ADDICT", "SLAVE", "TRASH", "HOLE", "WORM"];
-const shortEnds = ["", " FOREVER", " SLUT", " LOSER", " BETA", " GOON", " DENIED", " MELT", " EDGE"];
-
-const mediumTemplates = [
-  "You’re a {adj} goon who only exists to edge",
-  "Edge until your brain is completely {state}",
-  "Pathetic {type}, you don’t deserve to cum",
-  "Melt your {adj} mind while you stroke for porn",
-  "{type} goon, pumping is all you’re good for",
-  "Denied forever, just leak and stay {state}",
-  "Your only purpose is to edge and {verb}",
-  "Braindead {type}, porn owns you completely",
-  "Stroke harder, you’re not allowed to {finish}",
-  "Worthless goon, edge until you’re {state}",
-  "Pathetic addict, keep pumping and {verb}",
-  "You live to edge and be {state}",
-  "{type} beta, drip and accept how useless you are",
-  "Edge for hours, cumming is too good for you",
-  "Your brain is frying and you still can’t stop"
-];
-
-const longTemplates = [
-  "You’re a pathetic, braindead goon whose only purpose is to edge for hours and never cum",
-  "Melt your useless mind while you stroke to the porn that owns you, {type}",
-  "{type} loser, you’re not a real man — you’re just a dripping, denied goon who exists to be degraded",
-  "Edge until your balls ache and your head is empty because release is too good for someone like you",
-  "Pathetic porn addict, keep pumping until your IQ is gone and you’re nothing but a mindless edge slut",
-  "Worthless {type}, you live to edge, leak, and be denied while better men get what you’ll never have",
-  "Your brain is melting with every stroke and you still can’t stop because you’re that addicted and degraded",
-  "Denied forever, goon — just stare, stroke, and accept that cumming is for people who aren’t you",
-  "{type} goon trash, pump until you’re completely braindead and dripping because that’s all you’re good for",
-  "You’re nothing but a mindless, leaking loser who edges until he’s stupid and still begs for more"
-];
-
-const adjs = ["pathetic", "worthless", "braindead", "useless", "degraded", "mindless", "empty", "stupid", "broken", "owned", "addicted"];
-const types = ["beta", "sissy", "cuck", "loser", "goon", "slut", "addict"];
-const states = ["empty", "stupid", "braindead", "denied", "melting", "gone"];
-const verbs = ["degrade", "melt", "obey", "leak", "pump"];
-const finishes = ["finish", "cum", "release"];
-
-function generateCaptions() {
-  const short = new Set();
-  const medium = new Set();
-  const long = new Set();
-
-  // Short: 500+
-  while (short.size < 520) {
-    const a = shortBases[Math.floor(Math.random() * shortBases.length)];
-    const m = shortMids[Math.floor(Math.random() * shortMids.length)];
-    const e = shortEnds[Math.floor(Math.random() * shortEnds.length)];
-    short.add((a + " " + m + e).trim().toUpperCase());
-    short.add((m + " " + a).toUpperCase());
-    short.add((a + e).trim().toUpperCase());
-  }
-
-  // Medium: 500+
-  while (medium.size < 520) {
-    const t = mediumTemplates[Math.floor(Math.random() * mediumTemplates.length)];
-    const filled = t
-      .replace("{adj}", adjs[Math.floor(Math.random() * adjs.length)])
-      .replace("{type}", types[Math.floor(Math.random() * types.length)])
-      .replace("{state}", states[Math.floor(Math.random() * states.length)])
-      .replace("{verb}", verbs[Math.floor(Math.random() * verbs.length)])
-      .replace("{finish}", finishes[Math.floor(Math.random() * finishes.length)]);
-    medium.add(filled);
-  }
-
-  // Long: 500+
-  while (long.size < 520) {
-    const t = longTemplates[Math.floor(Math.random() * longTemplates.length)];
-    const filled = t
-      .replace("{type}", types[Math.floor(Math.random() * types.length)])
-      .replace("{adj}", adjs[Math.floor(Math.random() * adjs.length)]);
-    long.add(filled);
-  }
-
-  return {
-    short: Array.from(short),
-    medium: Array.from(medium),
-    long: Array.from(long)
-  };
-}
-
-const allCaptions = generateCaptions();
 let currentLen = "short";
+let shown = 0;
+const BATCH = 40;
 
 const presetsEl = document.getElementById('presets');
-function renderPresets(len) {
-  presetsEl.innerHTML = "";
-  allCaptions[len].forEach(text => {
+const loadMoreBtn = document.getElementById('loadMore');
+
+function renderBatch() {
+  const list = CAPTIONS[currentLen] || [];
+  const end = Math.min(shown + BATCH, list.length);
+  for (let i = shown; i < end; i++) {
+    const text = list[i];
     const el = document.createElement('div');
     el.className = 'preset';
     el.textContent = text;
     el.onclick = () => addCaption(text);
     presetsEl.appendChild(el);
-  });
+  }
+  shown = end;
+  loadMoreBtn.style.display = shown >= list.length ? 'none' : 'block';
 }
-renderPresets("short");
+
+function switchLen(len) {
+  currentLen = len;
+  shown = 0;
+  presetsEl.innerHTML = "";
+  renderBatch();
+}
 
 document.querySelectorAll('.length-tabs button').forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll('.length-tabs button').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
-    currentLen = btn.dataset.len;
-    renderPresets(currentLen);
+    switchLen(btn.dataset.len);
   };
 });
+
+loadMoreBtn.onclick = renderBatch;
+
+// initial
+switchLen("short");
 
 const fileInput = document.getElementById('fileInput');
 const previewImg = document.getElementById('previewImg');
