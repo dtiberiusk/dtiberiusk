@@ -414,13 +414,6 @@ const loop = now => {
     }
   });
 
-  for (const [c, r, col, a] of [
-    [50, 2.2, '#ff4d4d', 1], [50, 5.8, '#3dff8a', 1],
-    [-1, 4, '#ffffff', Math.sin(now / 350) > 0.6 ? 1 : 0.15]]) {
-    ctx.globalAlpha = a; ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 12;
-    ctx.beginPath(); ctx.arc(gx(c), gy(r), Math.max(1.2, 2.4 / Z), 0, TAU); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
 
   // Square sail on a yard through the mast: swings to face the wind, billows when full
   const mx = gx(29.5), my = gy(4);
