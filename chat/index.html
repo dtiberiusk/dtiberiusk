@@ -12,20 +12,21 @@
       flex-direction: column;
       gap: 0.9rem;
       padding: 1.5rem;
+      position: relative;            /* the settings panel slides in inside the frame */
     }
 
     .chat-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
     .chat-head h1 { margin: 0; }
     .chat-head .state { font-size: 0.8rem; display: flex; align-items: center; gap: 0.4rem; }
-    .chat-head .state .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #9a967f; }
+    .chat-head .state .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #9a967f; flex: none; }
     .chat-head .state.online .dot { background: #3b8a5a; }
     .chat-head .state.offline { opacity: 0.8; }
     .chat-head .spacer { flex: 1; }
-    .chat-head a, .chat-head .link {
+    .link {
       color: #1a2a5e; font: inherit; font-weight: 600; text-decoration: none; background: none; border: 0;
       padding: 0; cursor: pointer; display: inline-block; transition: transform 0.2s ease;
     }
-    .chat-head a:hover, .chat-head .link:hover { text-decoration: underline; transform: scale(1.1); }
+    .link:hover { text-decoration: underline; transform: scale(1.1); }
 
     .log {
       flex: 1;
@@ -38,24 +39,32 @@
       flex-direction: column;
       gap: 1rem;
     }
-    .empty { margin: auto; text-align: center; max-width: 28rem; opacity: 0.8; font-size: 0.9rem; line-height: 1.5; }
-    .empty b { display: block; font-size: 1.1rem; margin-bottom: 0.4rem; opacity: 1; }
+    body.dragging .log { outline: 0.2rem dashed #1a2a5e; outline-offset: -0.6rem; background: #fff; }
+    .empty { margin: auto; text-align: center; max-width: 30rem; opacity: 0.85; font-size: 0.9rem; line-height: 1.55; }
+    .empty b { display: block; font-size: 1.1rem; margin-bottom: 0.4rem; }
+    .empty .tips { margin-top: 0.8rem; font-size: 0.8rem; opacity: 0.85; }
 
     .msg { max-width: 85%; line-height: 1.55; font-size: 0.95rem; overflow-wrap: anywhere; }
     .msg.user {
       align-self: flex-end; background: #1a2a5e; color: #EDE8D0;
-      padding: 0.6rem 0.9rem; white-space: pre-wrap;
+      padding: 0.6rem 0.9rem;
     }
+    .msg.user .text { white-space: pre-wrap; }
+    .msg.user .pics { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.4rem; justify-content: flex-end; }
+    .msg.user .pics img { height: 7rem; max-width: 12rem; object-fit: cover; border: 0.15rem solid #EDE8D0; }
+    .msg.user .files { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.4rem; justify-content: flex-end; }
+    .msg.user .files span { font-size: 0.78rem; border: 1px solid #EDE8D0; padding: 0.1rem 0.45rem; }
     .msg.bot { align-self: flex-start; border-left: 0.2rem solid #1a2a5e; padding: 0.1rem 0 0.1rem 0.9rem; }
     .msg.bot .body > :first-child { margin-top: 0; }
     .msg.bot .body > :last-child { margin-bottom: 0; }
     .msg.bot p, .msg.bot ul, .msg.bot ol, .msg.bot pre { margin: 0.5rem 0; }
     .msg.bot ul, .msg.bot ol { padding-left: 1.3rem; }
-    .msg.bot h3, .msg.bot h4 { font-size: 1rem; margin: 0.8rem 0 0.3rem; }
+    .msg.bot h3 { font-size: 1rem; margin: 0.8rem 0 0.3rem; }
     .msg.bot code { font-family: "Courier New", monospace; font-size: 0.9em; background: #e6e0c6; padding: 0 0.2em; }
     .msg.bot pre { background: #1a2a5e; color: #EDE8D0; padding: 0.6rem 0.8rem; overflow-x: auto; }
     .msg.bot pre code { background: none; padding: 0; color: inherit; }
     .msg.bot a { color: #1a2a5e; font-weight: 600; }
+    .msg.bot .who { font-size: 0.7rem; opacity: 0.55; margin-bottom: 0.15rem; }
     .cursor { display: inline-block; width: 0.5em; height: 1em; background: #1a2a5e; vertical-align: -0.15em; animation: blink 1s steps(1) infinite; }
     @keyframes blink { 50% { opacity: 0; } }
 
@@ -71,25 +80,68 @@
     .sources { font-size: 0.78rem; margin-top: 0.5rem; display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; }
     .sources span { opacity: 0.75; }
     .sources a { color: #1a2a5e; font-weight: 600; }
-    .error { color: #8a2b1e; font-size: 0.85rem; }
 
+    /* ---------- Composer ---------- */
     .composer { display: flex; gap: 0.75rem; align-items: flex-end; flex: none; }
+    .composer .box {
+      flex: 1; min-width: 0; background: #f7f4e8; border: 0.15rem solid #1a2a5e;
+      display: flex; flex-direction: column;
+    }
+    .composer .box:focus-within { outline: 0.15rem solid #1a2a5e; outline-offset: 1px; }
     .composer textarea {
-      flex: 1; font: inherit; font-size: 0.95rem; color: #1a2a5e; background: #f7f4e8;
-      border: 0.15rem solid #1a2a5e; padding: 0.55rem 0.7rem; resize: none;
-      min-height: 2.75rem; max-height: 12rem; line-height: 1.4;
+      font: inherit; font-size: 0.95rem; color: #1a2a5e; background: none; border: 0; outline: none;
+      padding: 0.55rem 0.7rem; resize: none; min-height: 2.6rem; max-height: 12rem; line-height: 1.4;
     }
-    .composer textarea:focus { outline: 0.15rem solid #1a2a5e; outline-offset: 1px; }
-    .composer .side { display: flex; flex-direction: column; gap: 0.4rem; align-items: stretch; }
+    .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.5rem 0.6rem 0; }
+    .chips:empty { display: none; }
+    .chip {
+      display: flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; max-width: 16rem;
+      border: 0.12rem solid #1a2a5e; background: #EDE8D0; padding: 0.2rem 0.3rem 0.2rem 0.2rem;
+    }
+    .chip img { width: 2.2rem; height: 2.2rem; object-fit: cover; display: block; }
+    .chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip .sub { opacity: 0.7; white-space: nowrap; }
+    .chip.busy { opacity: 0.6; }
+    .chip.bad { border-color: #8a2b1e; color: #8a2b1e; }
+    .chip button { font: inherit; font-weight: 700; color: inherit; background: none; border: 0; cursor: pointer; padding: 0 0.2rem; }
+    .composer .side { display: flex; flex-direction: column; gap: 0.35rem; align-items: stretch; }
     .composer label { font-size: 0.8rem; display: flex; gap: 0.35rem; align-items: center; cursor: pointer; white-space: nowrap; }
+    .composer label[hidden] { display: none; }
     .composer label input { accent-color: #1a2a5e; margin: 0; }
-    .composer button {
+    .composer .buttons { display: flex; gap: 0.4rem; }
+    .composer .buttons button {
       font: inherit; font-weight: 600; font-size: 1rem; color: #EDE8D0; background: #1a2a5e;
-      border: 0; padding: 0.55rem 1.4rem; cursor: pointer; transition: transform 0.2s ease;
+      border: 0; padding: 0.55rem 1.3rem; cursor: pointer;
     }
-    .composer button:hover { background: #26397a; }
-    .composer button.stop { background: #f7f4e8; color: #1a2a5e; border: 0.15rem solid #1a2a5e; padding: 0.4rem 1.25rem; }
+    .composer .buttons button:hover { background: #26397a; }
+    .composer .buttons #attach {
+      background: #f7f4e8; color: #1a2a5e; border: 0.15rem solid #1a2a5e; padding: 0.4rem 0.75rem; font-size: 1.1rem; line-height: 1;
+    }
+    .composer .buttons #attach:hover { background: #fff; }
+    .composer .buttons button.stop { background: #f7f4e8; color: #1a2a5e; border: 0.15rem solid #1a2a5e; padding: 0.4rem 1.15rem; }
     .hint { margin: -0.4rem 0 0; font-size: 0.72rem; opacity: 0.65; text-align: center; flex: none; }
+
+    /* ---------- Settings panel ---------- */
+    .settings {
+      position: absolute; top: 0; right: 0; bottom: 0; z-index: 5;
+      width: min(27rem, 100%); overflow-y: auto;
+      background: #EDE8D0; border-left: 0.3rem solid #1a2a5e;
+      padding: 1.5rem; display: flex; flex-direction: column; gap: 1.1rem;
+    }
+    .settings[hidden] { display: none; }
+    .settings-head { display: flex; align-items: center; justify-content: space-between; }
+    .settings-head h2 { font-size: 1.25rem; font-weight: 700; }
+    .field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9rem; }
+    .field > span { font-weight: 700; }
+    .field select, .field textarea {
+      font: inherit; font-size: 0.9rem; color: #1a2a5e; background: #f7f4e8;
+      border: 0.15rem solid #1a2a5e; padding: 0.4rem 0.5rem;
+    }
+    .field textarea { resize: vertical; min-height: 7rem; line-height: 1.4; }
+    .field small, .settings .small { font-size: 0.76rem; opacity: 0.75; line-height: 1.45; }
+    .tags { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    .tags span { font-size: 0.72rem; border: 1px solid #1a2a5e; padding: 0 0.35rem; }
+    .tags span.off { opacity: 0.4; text-decoration: line-through; }
 
     /* ---------- Phones ---------- */
     @media (max-width: 700px) {
@@ -97,6 +149,10 @@
       .log { padding: 0.75rem; }
       .msg { max-width: 95%; }
       .hint { display: none; }
+      .composer { flex-direction: column; align-items: stretch; gap: 0.5rem; }
+      .composer .side { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; }
+      .composer .buttons { margin-left: auto; }
+      .settings { padding: 1rem; }
     }
   </style>
 </head>
@@ -106,61 +162,320 @@
     <h1>Chat</h1>
     <span class="state" id="state"><span class="dot"></span><span id="stateText">Checking MediaCenter…</span></span>
     <span class="spacer"></span>
+    <button class="link" id="openSettings" type="button">Settings</button>
     <button class="link" id="newChat" type="button">New chat</button>
-    <a href="../index.html">Home</a>
+    <a class="link" href="../index.html">Home</a>
   </div>
 
   <section class="log" id="log" aria-live="polite">
     <div class="empty" id="empty">
       <b>Ask me anything</b>
-      Runs on MediaCenter, so nothing leaves the house except web searches.
-      Paste a link to have it read and summarized.
+      Runs on MediaCenter, so your chats, pictures and files stay in the house.
+      <div class="tips">Paste a link to have it read · Attach a photo, PDF or text file with <b style="display:inline;font-size:inherit">+</b> or drag it here · Change the model and how it answers in Settings</div>
     </div>
   </section>
 
   <form class="composer" id="form">
-    <textarea id="input" rows="1" placeholder="Message" autocomplete="off"></textarea>
+    <div class="box">
+      <div class="chips" id="chips"></div>
+      <textarea id="input" rows="1" placeholder="Message" autocomplete="off"></textarea>
+    </div>
     <div class="side">
-      <label title="Lets the model reason before answering. Slower, better for math, planning and tricky questions.">
+      <label id="thinkLabel" title="Lets the model reason before answering. Slower, better for math, planning and tricky questions.">
         <input type="checkbox" id="think"> Think harder
       </label>
-      <button type="submit" id="send">Send</button>
+      <label id="searchLabel" hidden title="Search the web before answering. Questions about today, news or prices search on their own.">
+        <input type="checkbox" id="searchBox"> Search web
+      </label>
+      <div class="buttons">
+        <button type="button" id="attach" title="Attach a picture, PDF or text file" aria-label="Attach files">+</button>
+        <button type="submit" id="send">Send</button>
+      </div>
     </div>
+    <input type="file" id="fileInput" multiple hidden
+      accept="image/*,.pdf,.txt,.md,.csv,.tsv,.json,.html,.htm,.xml,.log,.ini,.cfg,.conf,.yaml,.yml,.toml,.py,.js,.mjs,.ts,.css,.sh,.bat,.ps1,.c,.h,.cpp,.java,.go,.rs,.sql">
   </form>
-  <p class="hint">Enter to send · Shift+Enter for a new line · Conversations aren't saved</p>
+  <p class="hint">Enter to send · Shift+Enter for a new line · Paste or drop pictures and files · Chats aren't saved</p>
+
+  <aside class="settings" id="settings" hidden aria-label="Settings">
+    <div class="settings-head">
+      <h2>Settings</h2>
+      <button class="link" id="closeSettings" type="button">Done</button>
+    </div>
+    <label class="field">
+      <span>Model</span>
+      <select id="modelSel"></select>
+      <div class="tags" id="modelTags"></div>
+      <small>Models installed on MediaCenter. Add more there with <code>ollama pull name</code>.</small>
+    </label>
+    <label class="field">
+      <span>Memory size</span>
+      <select id="ctxSel"></select>
+      <small>How much it can keep in mind at once: the conversation plus any pages, files and pictures.
+        Bigger handles longer documents, but answers start slower and it may not fit on the graphics card.</small>
+    </label>
+    <label class="field">
+      <span>Custom instructions</span>
+      <textarea id="instr" maxlength="2000" rows="6"
+        placeholder="For example: Keep answers short. I'm an artist, so explain technical things in plain words. Use US units."></textarea>
+      <small>Added to every conversation. <span id="instrCount">0</span>/2000</small>
+    </label>
+    <p class="small">Settings are kept in this browser. Changing the model or memory size makes MediaCenter
+      reload the model, so the next answer takes a few extra seconds.</p>
+    <div><button class="link" id="resetSettings" type="button">Reset to defaults</button></div>
+  </aside>
 
   <script>
   (function () {
     const API = '/chat/api/';
-    const log = document.getElementById('log');
-    const empty = document.getElementById('empty');
-    const input = document.getElementById('input');
-    const form = document.getElementById('form');
-    const sendBtn = document.getElementById('send');
-    const thinkBox = document.getElementById('think');
-    const state = document.getElementById('state');
-    const stateText = document.getElementById('stateText');
+    const $ = id => document.getElementById(id);
+    const log = $('log'), empty = $('empty'), input = $('input'), form = $('form'), sendBtn = $('send');
+    const thinkBox = $('think'), thinkLabel = $('thinkLabel'), searchBox = $('searchBox'), searchLabel = $('searchLabel');
+    const state = $('state'), stateText = $('stateText'), chipsEl = $('chips'), fileInput = $('fileInput');
+    const panel = $('settings'), modelSel = $('modelSel'), ctxSel = $('ctxSel'), instr = $('instr');
 
-    let messages = [];        // [{role, content, pages?}] sent back to the server each time
+    let messages = [];        // [{role, content, pages?, images?}] sent back to the server each time
     let busy = null;          // AbortController while a reply is streaming
+    let attachments = [];     // waiting to be sent: {id, kind: 'image'|'file', name, b64?, url?, text?, sub?, busy?, error?}
+    let status = { models: [], ctx_options: [4096, 8192, 16384], num_ctx: 8192, model: '' };
+
+    // ---------- Settings (kept in this browser) ----------
+    const KEY = 'dtiberiusk-chat-settings';
+    let settings = { model: '', num_ctx: 0, instructions: '' };
+    try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
+    function saveSettings() { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch (e) {} }
+    instr.value = settings.instructions || '';
+
+    function currentModel() {
+      const pick = status.models.find(m => m.name === settings.model);
+      return pick || status.models.find(m => m.name === status.model) || status.models[0] || null;
+    }
+    function currentCtx() {
+      return status.ctx_options.includes(settings.num_ctx) ? settings.num_ctx : status.num_ctx;
+    }
+    function gb(bytes) { return bytes ? (bytes / 1e9).toFixed(1) + ' GB' : ''; }
+
+    function fillSettings() {
+      modelSel.innerHTML = '';
+      status.models.forEach(m => {
+        const o = document.createElement('option');
+        o.value = m.name;
+        o.textContent = m.name + (m.size ? '  (' + gb(m.size) + ')' : '') + (m.name === status.model ? ' · default' : '');
+        modelSel.appendChild(o);
+      });
+      if (!status.models.length) {
+        const o = document.createElement('option'); o.textContent = 'MediaCenter is off'; modelSel.appendChild(o);
+      }
+      const m = currentModel();
+      if (m) modelSel.value = m.name;
+      const names = { 4096: '4K: fastest, short chats', 8192: '8K: everyday', 16384: '16K: long pages and PDFs' };
+      ctxSel.innerHTML = '';
+      status.ctx_options.forEach(n => {
+        const o = document.createElement('option');
+        o.value = n;
+        o.textContent = (names[n] || (n / 1024) + 'K') + (n === status.num_ctx ? ' · default' : '');
+        ctxSel.appendChild(o);
+      });
+      ctxSel.value = currentCtx();
+      showTags();
+    }
+    function showTags() {
+      const m = currentModel(), tags = $('modelTags');
+      tags.innerHTML = '';
+      if (!m) return;
+      [['vision', 'sees pictures'], ['tools', 'reads links'], ['thinking', 'think harder']].forEach(([k, label]) => {
+        const s = document.createElement('span');
+        s.textContent = label;
+        if (!m[k]) s.className = 'off';
+        tags.appendChild(s);
+      });
+    }
+    function applyModel() {
+      const m = currentModel();
+      thinkLabel.hidden = !!m && !m.thinking;
+      if (thinkLabel.hidden) thinkBox.checked = false;
+      searchLabel.hidden = !status.search || (!!m && !m.tools);
+      renderChips();
+    }
+
+    modelSel.addEventListener('change', () => {
+      settings.model = modelSel.value === status.model ? '' : modelSel.value;
+      saveSettings(); showTags(); applyModel(); showState();
+    });
+    ctxSel.addEventListener('change', () => {
+      const n = Number(ctxSel.value);
+      settings.num_ctx = n === status.num_ctx ? 0 : n;
+      saveSettings();
+    });
+    instr.addEventListener('input', () => {
+      settings.instructions = instr.value;
+      $('instrCount').textContent = instr.value.length;
+      saveSettings();
+    });
+    $('instrCount').textContent = instr.value.length;
+    $('resetSettings').addEventListener('click', () => {
+      settings = { model: '', num_ctx: 0, instructions: '' };
+      instr.value = ''; $('instrCount').textContent = 0;
+      saveSettings(); fillSettings(); applyModel(); showState();
+    });
+    function openPanel() { panel.hidden = false; modelSel.focus(); }
+    function closePanel() { panel.hidden = true; input.focus(); }
+    $('openSettings').addEventListener('click', () => panel.hidden ? openPanel() : closePanel());
+    $('closeSettings').addEventListener('click', closePanel);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !panel.hidden) closePanel(); });
 
     // ---------- Status dot ----------
+    function showState() {
+      const m = currentModel();
+      const ok = status.online && m;
+      state.className = 'state ' + (ok ? 'online' : 'offline');
+      stateText.textContent = !status.online ? 'MediaCenter is off'
+        : !m ? 'No models installed'
+        : m.name + (status.search && m.tools ? ' · web search on' : '');
+    }
     async function checkStatus() {
       try {
         const r = await fetch(API + 'status', { cache: 'no-store' });
+        if (r.status === 401) throw new Error('login');
         const s = await r.json();
-        const ok = s.online && s.installed;
-        state.className = 'state ' + (ok ? 'online' : 'offline');
-        stateText.textContent = !s.online ? 'MediaCenter is off'
-          : !s.installed ? s.model + ' isn\'t installed'
-          : s.model + (s.search ? ' · web search on' : '');
+        const firstTime = !status.models.length;
+        status = s;
+        if (firstTime || panel.hidden) fillSettings();
       } catch (e) {
-        state.className = 'state offline';
-        stateText.textContent = 'Chat service is down';
+        status = Object.assign(status, { online: false });
       }
+      applyModel();
+      showState();
     }
     checkStatus();
     setInterval(checkStatus, 30000);
+
+    // ---------- Attachments ----------
+    let nextId = 1;
+    const TEXT_EXT = /\.(txt|md|csv|tsv|json|html?|xml|log|ini|cfg|conf|ya?ml|toml|py|m?js|ts|css|sh|bat|ps1|c|h|cpp|java|go|rs|sql)$/i;
+
+    function charLimit() { return Math.round(currentCtx() * 1.6); }
+
+    function renderChips() {
+      chipsEl.innerHTML = '';
+      const m = currentModel();
+      attachments.forEach(a => {
+        const chip = document.createElement('div');
+        const blind = a.kind === 'image' && m && !m.vision;
+        chip.className = 'chip' + (a.busy ? ' busy' : '') + (a.error || blind ? ' bad' : '');
+        if (a.url) { const img = document.createElement('img'); img.src = a.url; img.alt = ''; chip.appendChild(img); }
+        const name = document.createElement('span'); name.className = 'name'; name.textContent = a.name; chip.appendChild(name);
+        const sub = document.createElement('span'); sub.className = 'sub';
+        sub.textContent = a.busy ? 'reading…' : a.error ? a.error : blind ? 'this model can\'t see pictures' : (a.sub || '');
+        if (sub.textContent) chip.appendChild(sub);
+        const x = document.createElement('button');
+        x.type = 'button'; x.textContent = '×'; x.title = 'Remove'; x.setAttribute('aria-label', 'Remove ' + a.name);
+        x.addEventListener('click', () => { attachments = attachments.filter(b => b !== a); renderChips(); });
+        chip.appendChild(x);
+        chipsEl.appendChild(chip);
+      });
+    }
+
+    function shrinkImage(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          const max = 1280, scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+          const c = document.createElement('canvas');
+          c.width = Math.round(img.naturalWidth * scale);
+          c.height = Math.round(img.naturalHeight * scale);
+          const g = c.getContext('2d');
+          g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);     // transparent PNGs get a white background
+          g.drawImage(img, 0, 0, c.width, c.height);
+          URL.revokeObjectURL(url);
+          const data = c.toDataURL('image/jpeg', 0.85);
+          resolve({ url: data, b64: data.split(',')[1], sub: c.width + '×' + c.height });
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('can\'t open this picture')); };
+        img.src = url;
+      });
+    }
+
+    let pdfjs = null;
+    async function pdfText(file, limit) {
+      if (!pdfjs) {
+        pdfjs = await import('../tools/lib/pdfjs/pdf.min.mjs');
+        pdfjs.GlobalWorkerOptions.workerSrc = new URL('../tools/lib/pdfjs/pdf.worker.min.mjs', location.href).href;
+      }
+      const task = pdfjs.getDocument({
+        data: new Uint8Array(await file.arrayBuffer()),
+        standardFontDataUrl: new URL('../tools/lib/pdfjs/standard_fonts/', location.href).href,
+        wasmUrl: new URL('../tools/lib/pdfjs/wasm/', location.href).href,
+        iccUrl: new URL('../tools/lib/pdfjs/iccs/', location.href).href,
+      });
+      const doc = await task.promise;
+      let text = '', read = 0;
+      for (let p = 1; p <= doc.numPages && text.length < limit; p++) {
+        const content = await (await doc.getPage(p)).getTextContent();
+        text += '\n[Page ' + p + ']\n' + content.items.map(i => i.str + (i.hasEOL ? '\n' : ' ')).join('');
+        read = p;
+      }
+      const pages = doc.numPages;
+      try { await task.destroy(); } catch (e) {}
+      if (text.replace(/\[Page \d+\]|\s/g, '').length < 20)
+        throw new Error('no text inside (scanned?). Attach screenshots of the pages instead');
+      return { text, sub: read < pages ? 'first ' + read + ' of ' + pages + ' pages' : pages + (pages === 1 ? ' page' : ' pages') };
+    }
+
+    async function addFiles(list) {
+      for (const file of Array.from(list)) {
+        const a = { id: nextId++, name: file.name || 'pasted picture', busy: true };
+        const isImage = /^image\//.test(file.type);
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+        const isText = /^text\//.test(file.type) || TEXT_EXT.test(file.name) || file.type === 'application/json';
+        a.kind = isImage ? 'image' : 'file';
+        if (isImage && attachments.filter(b => b.kind === 'image').length >= 4) {
+          a.busy = false; a.error = 'max 4 pictures per message';
+        } else if (!isImage && !isPdf && !isText) {
+          a.busy = false; a.error = 'can\'t read this kind of file';
+        } else if (file.size > 40 * 1024 * 1024) {
+          a.busy = false; a.error = 'larger than 40 MB';
+        }
+        attachments.push(a);
+        renderChips();
+        if (!a.busy) continue;
+        try {
+          if (isImage) Object.assign(a, await shrinkImage(file));
+          else if (isPdf) Object.assign(a, await pdfText(file, charLimit()));
+          else {
+            const text = await file.slice(0, 4 * 1024 * 1024).text();
+            a.text = text;
+            a.sub = Math.max(1, Math.round(text.length / 1000)) + 'K characters';
+          }
+          if (a.text && a.text.length > charLimit()) {
+            a.text = a.text.slice(0, charLimit());
+            a.sub = (a.sub ? a.sub + ', ' : '') + 'only the start fits';
+          }
+        } catch (e) {
+          a.error = e.message || 'couldn\'t read it';
+        }
+        a.busy = false;
+        renderChips();
+      }
+    }
+
+    $('attach').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; input.focus(); });
+    input.addEventListener('paste', e => {
+      const files = e.clipboardData && e.clipboardData.files;
+      if (files && files.length) { e.preventDefault(); addFiles(files); }
+    });
+    let dragDepth = 0;
+    const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    document.addEventListener('dragenter', e => { if (hasFiles(e)) { dragDepth++; document.body.classList.add('dragging'); } });
+    document.addEventListener('dragleave', e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+    document.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+    document.addEventListener('drop', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
+      addFiles(e.dataTransfer.files);
+    });
 
     // ---------- Tiny, safe Markdown ----------
     function esc(s) {
@@ -213,21 +528,34 @@
     function scroll(force) { if (force || nearBottom()) log.scrollTop = log.scrollHeight; }
     function host(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } }
 
-    function addUser(text) {
+    function addUser(text, sent) {
       empty.hidden = true;
       const div = document.createElement('div');
       div.className = 'msg user';
-      div.textContent = text;
+      const pics = sent.filter(a => a.kind === 'image');
+      const files = sent.filter(a => a.kind === 'file');
+      if (pics.length) {
+        const p = document.createElement('div'); p.className = 'pics';
+        pics.forEach(a => { const img = document.createElement('img'); img.src = a.url; img.alt = a.name; p.appendChild(img); });
+        div.appendChild(p);
+      }
+      if (files.length) {
+        const f = document.createElement('div'); f.className = 'files';
+        files.forEach(a => { const s = document.createElement('span'); s.textContent = '▤ ' + a.name; f.appendChild(s); });
+        div.appendChild(f);
+      }
+      if (text) { const t = document.createElement('div'); t.className = 'text'; t.textContent = text; div.appendChild(t); }
       log.appendChild(div);
       scroll(true);
-      return div;
     }
 
-    function addBot() {
+    function addBot(modelName) {
       const div = document.createElement('div');
       div.className = 'msg bot';
-      div.innerHTML = '<details class="thinking" hidden><summary>Thinking…</summary><div class="thought"></div></details>' +
+      div.innerHTML = '<div class="who"></div>' +
+                      '<details class="thinking" hidden><summary>Thinking…</summary><div class="thought"></div></details>' +
                       '<div class="notes"></div><div class="body"><span class="cursor"></span></div>';
+      div.querySelector('.who').textContent = modelName || '';
       log.appendChild(div);
       scroll(true);
       return {
@@ -247,12 +575,17 @@
     }
 
     // ---------- Sending ----------
-    async function send(text) {
+    async function send(text, sent) {
       const convo = messages;                     // "New chat" swaps in a fresh list; this reply stays with the old one
-      const userMsg = { role: 'user', content: text, pages: [] };
+      const m = currentModel();
+      const userMsg = { role: 'user', content: text, pages: [], images: [] };
+      sent.forEach(a => {
+        if (a.kind === 'image') userMsg.images.push(a.b64);
+        else userMsg.pages.push({ url: 'file:' + a.name, title: a.name, text: a.text, kind: 'file' });
+      });
       convo.push(userMsg);
-      addUser(text);
-      const bot = addBot();
+      addUser(text, sent);
+      const bot = addBot(m ? m.name : '');
       let answer = '', thought = '', started = Date.now(), failed = false, drawPending = false, finished = false;
 
       const draw = (final) => {
@@ -273,7 +606,14 @@
         const r = await fetch(API + 'chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: convo, think: thinkBox.checked }),
+          body: JSON.stringify({
+            messages: convo,
+            model: m ? m.name : '',
+            num_ctx: currentCtx(),
+            instructions: settings.instructions || '',
+            think: thinkBox.checked,
+            search: searchBox.checked,
+          }),
           signal: busy.signal,
         });
         if (r.status === 401) throw new Error('Your login expired. Reload the page and sign in again.');
@@ -307,8 +647,8 @@
             }
             else if (ev.type === 'status') { note(bot, ev.text); scroll(); }
             else if (ev.type === 'page') {
-              userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text });
-              note(bot, 'Read: ' + host(ev.url) + (ev.title ? ' — ' + ev.title : ''));
+              userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind });
+              if (ev.kind !== 'search') note(bot, 'Read: ' + host(ev.url) + (ev.title ? ' — ' + ev.title : ''));
             }
             else if (ev.type === 'sources' && ev.items.length) {
               const s = document.createElement('div');
@@ -340,7 +680,10 @@
       } else {
         bot.body.remove();
         convo.pop();                                 // nothing came back: forget the question
-        if (failed && !input.value) { input.value = text; resize(); }
+        if (failed && !input.value && !attachments.length) {
+          input.value = text; resize();
+          attachments = sent; renderChips();         // put the files back too, to try again
+        }
       }
       busy = null;
       sendBtn.textContent = 'Send';
@@ -361,16 +704,24 @@
     form.addEventListener('submit', e => {
       e.preventDefault();
       if (busy) { busy.abort(); return; }
+      if (attachments.some(a => a.busy)) { stateText.textContent = 'Still reading your files…'; return; }
+      const m = currentModel();
+      const sent = attachments.filter(a => !a.error && !(a.kind === 'image' && m && !m.vision));
       const text = input.value.trim();
-      if (!text) return;
+      if (!text && !sent.length) return;
       input.value = '';
+      attachments = [];
+      renderChips();
       resize();
-      send(text);
+      closePanel();
+      send(text, sent);
     });
 
-    document.getElementById('newChat').addEventListener('click', () => {
+    $('newChat').addEventListener('click', () => {
       if (busy) busy.abort();
       messages = [];
+      attachments = [];
+      renderChips();
       log.querySelectorAll('.msg').forEach(m => m.remove());
       empty.hidden = false;
       input.focus();
