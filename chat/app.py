@@ -22,6 +22,10 @@ MediaCenter. The browser never reaches Ollama itself.
         {"type": "error", "text": "..."}
         {"type": "done"}
 
+  POST /chat/api/print    form: file (a PDF the page made), copies (1-5), duplex ("1")
+      Passes it to the print service on 127.0.0.1:5000 (printer/app.py). Replies like that service:
+      {"ok": true, "job": "HLL2460DW-12"} or {"ok": false, "error": "..."}
+
   GET  /chat/api/status
       {"online": true, "model": "qwen3.5:4b", "installed": true, "search": false,
        "models": [{"name", "size", "vision", "tools", "thinking"}],
@@ -630,6 +634,40 @@ def chat():
 
     return Response(generate(), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+PRINT_URL = os.environ.get("PRINT_URL", "http://127.0.0.1:5000/printer/api/print")
+local = requests.Session()
+local.trust_env = False
+
+
+@app.post("/chat/api/print")
+def print_pdf():
+    """Hand a PDF made by the chat page to the print service (printer/app.py) on this machine.
+    Only ever called by a Print button the user clicks; the model has no way to print."""
+    f = request.files.get("file")
+    if not f:
+        return jsonify(ok=False, error="Nothing to print."), 400
+    data = f.read(10 * 1024 * 1024 + 1)
+    if len(data) > 10 * 1024 * 1024:
+        return jsonify(ok=False, error="That's too long to print from here."), 400
+    if not data.startswith(b"%PDF-"):
+        return jsonify(ok=False, error="Only PDFs made by the chat page can be printed here."), 400
+    try:
+        copies = min(5, max(1, int(request.form.get("copies", "1"))))
+    except ValueError:
+        copies = 1
+    form = {"copies": str(copies)}
+    if request.form.get("duplex") == "1":
+        form["duplex"] = "1"
+    try:
+        r = local.post(PRINT_URL, files={"file": ("chat.pdf", data, "application/pdf")}, data=form, timeout=30)
+    except requests.RequestException:
+        return jsonify(ok=False, error="The print service on sbox isn't running."), 502
+    try:
+        return jsonify(r.json()), r.status_code
+    except ValueError:
+        return jsonify(ok=False, error="The print service gave an unexpected answer (%d)." % r.status_code), 502
 
 
 @app.get("/chat/api/status")

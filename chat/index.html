@@ -81,6 +81,24 @@
     .sources span { opacity: 0.75; }
     .sources a { color: #1a2a5e; font-weight: 600; }
 
+    .actions { display: flex; gap: 0.9rem; margin-top: 0.45rem; }
+    .actions button { font: inherit; font-size: 0.75rem; font-weight: 600; color: #1a2a5e; background: none; border: 0; padding: 0; cursor: pointer; opacity: 0.6; }
+    .actions button:hover { opacity: 1; text-decoration: underline; }
+    .printrow {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; margin-top: 0.5rem;
+      font-size: 0.8rem; border: 0.12rem solid #1a2a5e; background: #EDE8D0; padding: 0.45rem 0.6rem;
+    }
+    .printrow label { display: flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+    .printrow select { font: inherit; color: #1a2a5e; background: #f7f4e8; border: 1px solid #1a2a5e; padding: 0.1rem 0.2rem; }
+    .printrow input { accent-color: #1a2a5e; margin: 0; }
+    .printrow button { font: inherit; font-weight: 600; cursor: pointer; border: 0.12rem solid #1a2a5e; padding: 0.2rem 0.8rem; }
+    .printrow .go { background: #1a2a5e; color: #EDE8D0; }
+    .printrow .go:disabled { opacity: 0.6; cursor: default; }
+    .printrow .cancel { background: none; color: #1a2a5e; }
+    .printrow .result { flex-basis: 100%; }
+    .printrow .result:empty { display: none; }
+    .printrow .result.bad { color: #8a2b1e; }
+
     /* ---------- Composer ---------- */
     .composer { display: flex; gap: 0.75rem; align-items: flex-end; flex: none; }
     .composer .box {
@@ -171,7 +189,7 @@
     <div class="empty" id="empty">
       <b>Ask me anything</b>
       Runs on MediaCenter, so your chats, pictures and files stay in the house.
-      <div class="tips">Paste a link to have it read · Attach a photo, PDF or text file with <b style="display:inline;font-size:inherit">+</b> or drag it here · Change the model and how it answers in Settings</div>
+      <div class="tips">Paste a link to have it read · Attach a photo, PDF or text file with <b style="display:inline;font-size:inherit">+</b> or drag it here · Change the model and how it answers in Settings · Print any answer, or a summary of the chat</div>
     </div>
   </section>
 
@@ -574,20 +592,10 @@
       bot.notes.appendChild(d);
     }
 
-    // ---------- Sending ----------
-    async function send(text, sent) {
-      const convo = messages;                     // "New chat" swaps in a fresh list; this reply stays with the old one
-      const m = currentModel();
-      const userMsg = { role: 'user', content: text, pages: [], images: [] };
-      sent.forEach(a => {
-        if (a.kind === 'image') userMsg.images.push(a.b64);
-        else userMsg.pages.push({ url: 'file:' + a.name, title: a.name, text: a.text, kind: 'file' });
-      });
-      convo.push(userMsg);
-      addUser(text, sent);
-      const bot = addBot(m ? m.name : '');
+    // ---------- Streaming a reply ----------
+    // Sends a request to the chat service and draws the reply into `bot`. Returns {answer, failed}.
+    async function streamReply(body, bot, onPage) {
       let answer = '', thought = '', started = Date.now(), failed = false, drawPending = false, finished = false;
-
       const draw = (final) => {
         bot.body.innerHTML = markdown(answer) + (final ? '' : '<span class="cursor"></span>');
         scroll();
@@ -601,19 +609,11 @@
       busy = new AbortController();
       sendBtn.textContent = 'Stop';
       sendBtn.classList.add('stop');
-
       try {
         const r = await fetch(API + 'chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: convo,
-            model: m ? m.name : '',
-            num_ctx: currentCtx(),
-            instructions: settings.instructions || '',
-            think: thinkBox.checked,
-            search: searchBox.checked,
-          }),
+          body: JSON.stringify(body),
           signal: busy.signal,
         });
         if (r.status === 401) throw new Error('Your login expired. Reload the page and sign in again.');
@@ -623,7 +623,6 @@
           try { msg = (await r.json()).error || msg; } catch (e) {}
           throw new Error(msg);
         }
-
         const reader = r.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
@@ -647,7 +646,7 @@
             }
             else if (ev.type === 'status') { note(bot, ev.text); scroll(); }
             else if (ev.type === 'page') {
-              userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind });
+              if (onPage) onPage(ev);
               if (ev.kind !== 'search') note(bot, 'Read: ' + host(ev.url) + (ev.title ? ' — ' + ev.title : ''));
             }
             else if (ev.type === 'sources' && ev.items.length) {
@@ -670,13 +669,49 @@
         if (e.name === 'AbortError') note(bot, 'Stopped.');
         else { failed = true; note(bot, e.message || 'Couldn\'t reach the chat service.', true); }
       }
-
       if (thought) bot.thinking.querySelector('summary').textContent =
         'Thought for ' + Math.max(1, Math.round((Date.now() - started) / 1000)) + 's';
       finished = true;
       draw(true);
+      busy = null;
+      sendBtn.textContent = 'Send';
+      sendBtn.classList.remove('stop');
+      return { answer, failed };
+    }
+
+    function requestBody(convo, extra) {
+      const m = currentModel();
+      return Object.assign({
+        messages: convo,
+        model: m ? m.name : '',
+        num_ctx: currentCtx(),
+        instructions: settings.instructions || '',
+        think: thinkBox.checked,
+        search: searchBox.checked,
+      }, extra || {});
+    }
+
+    // ---------- Sending ----------
+    async function send(text, sent) {
+      const convo = messages;                     // "New chat" swaps in a fresh list; this reply stays with the old one
+      const m = currentModel();
+      const userMsg = { role: 'user', content: text, pages: [], images: [] };
+      sent.forEach(a => {
+        if (a.kind === 'image') userMsg.images.push(a.b64);
+        else userMsg.pages.push({ url: 'file:' + a.name, title: a.name, text: a.text, kind: 'file' });
+      });
+      convo.push(userMsg);
+      addUser(text, sent);
+      const bot = addBot(m ? m.name : '');
+      const { answer, failed } = await streamReply(requestBody(convo), bot, ev =>
+        userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind }));
+
       if (answer.trim()) {
         convo.push({ role: 'assistant', content: answer });
+        addActions(bot, {
+          title: 'Answer', model: m ? m.name : '', question: text, answer,
+          convo, upto: convo.length,               // the conversation up to this answer, for "Summarize & print"
+        });
       } else {
         bot.body.remove();
         convo.pop();                                 // nothing came back: forget the question
@@ -685,11 +720,217 @@
           attachments = sent; renderChips();         // put the files back too, to try again
         }
       }
-      busy = null;
-      sendBtn.textContent = 'Send';
-      sendBtn.classList.remove('stop');
       checkStatus();
       input.focus();
+    }
+
+    // ---------- Print and Summarize & print ----------
+    // Printing only ever happens from these buttons; the model has no way to print.
+    function addActions(bot, item) {
+      const row = document.createElement('div');
+      row.className = 'actions';
+      const printBtn = document.createElement('button');
+      printBtn.type = 'button'; printBtn.textContent = 'Print';
+      printBtn.addEventListener('click', () => showPrintRow(bot, item));
+      row.appendChild(printBtn);
+      if (item.convo) {
+        const sumBtn = document.createElement('button');
+        sumBtn.type = 'button'; sumBtn.textContent = 'Summarize & print';
+        sumBtn.addEventListener('click', () => summarize(item));
+        row.appendChild(sumBtn);
+      }
+      bot.div.appendChild(row);
+    }
+
+    const SUMMARY_PROMPT =
+      'Write a printable summary of our conversation so far, including anything from pages, files or ' +
+      'pictures that were shared. Start with a short title on its own line beginning with "# ". Then give ' +
+      '3 to 8 bullet points with the key facts, numbers and decisions. If there are things to do, end with ' +
+      'a "## Next steps" list. No introduction and no sign-off.';
+
+    async function summarize(item) {
+      if (busy) return;
+      const m = currentModel();
+      const bot = addBot((m ? m.name : '') + ' · summary for printing');
+      const convo = item.convo.slice(0, item.upto).concat([{ role: 'user', content: SUMMARY_PROMPT }]);
+      const { answer } = await streamReply(requestBody(convo, { think: false, search: false }), bot);
+      if (!answer.trim()) { bot.body.remove(); return; }
+      const lines = answer.trim().split('\n');
+      let title = 'Summary';
+      if (/^#\s+/.test(lines[0])) title = lines.shift().replace(/^#\s+/, '').trim() || title;
+      const summary = { title, model: m ? m.name : '', answer: lines.join('\n').trim() };
+      addActions(bot, summary);
+      showPrintRow(bot, summary);
+    }
+
+    function showPrintRow(bot, item) {
+      const old = bot.div.querySelector('.printrow');
+      if (old) { old.remove(); return; }
+      const row = document.createElement('div');
+      row.className = 'printrow';
+      row.innerHTML =
+        '<label>Copies <select class="copies"><option>1</option><option>2</option><option>3</option>' +
+        '<option>4</option><option>5</option></select></label>' +
+        '<label><input type="checkbox" class="duplex"> Two-sided</label>' +
+        '<button type="button" class="go">Print</button>' +
+        '<button type="button" class="cancel">Cancel</button>' +
+        '<span class="result"></span>';
+      const go = row.querySelector('.go'), result = row.querySelector('.result');
+      row.querySelector('.cancel').addEventListener('click', () => row.remove());
+      go.addEventListener('click', async () => {
+        go.disabled = true;
+        result.className = 'result';
+        result.textContent = 'Making the page…';
+        try {
+          const pdf = await makePdf(item);
+          result.textContent = 'Sending to the printer…';
+          const form = new FormData();
+          form.append('file', new Blob([pdf], { type: 'application/pdf' }), 'chat.pdf');
+          form.append('copies', row.querySelector('.copies').value);
+          if (row.querySelector('.duplex').checked) form.append('duplex', '1');
+          const r = await fetch(API + 'print', { method: 'POST', body: form });
+          let j = {};
+          try { j = await r.json(); } catch (e) {}
+          if (!r.ok || !j.ok) throw new Error(j.error || (r.status === 502 ? 'The chat service on sbox isn\'t running.' : 'Error ' + r.status));
+          result.textContent = 'Sent to the printer' + (j.job ? ' (job ' + j.job + ')' : '') + '.';
+          row.querySelector('.cancel').textContent = 'Close';
+        } catch (e) {
+          result.className = 'result bad';
+          result.textContent = e.message || 'Couldn\'t print.';
+          go.disabled = false;
+        }
+      });
+      bot.div.appendChild(row);
+      scroll();
+    }
+
+    // ---------- Laying out the printed page (uses the repo's pdf-lib) ----------
+    let pdfLibLoading = null;
+    function loadPdfLib() {
+      if (window.PDFLib) return Promise.resolve(window.PDFLib);
+      if (!pdfLibLoading) pdfLibLoading = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = '../tools/lib/pdf-lib.min.js';
+        s.onload = () => resolve(window.PDFLib);
+        s.onerror = () => { pdfLibLoading = null; reject(new Error('Couldn\'t load the PDF maker.')); };
+        document.head.appendChild(s);
+      });
+      return pdfLibLoading;
+    }
+
+    // Markdown -> blocks of plain text the PDF can draw
+    function printBlocks(src) {
+      const blocks = [];
+      const plain = s => s
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)')
+        .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1$2')
+        .replace(/`([^`]+)`/g, '$1');
+      src.split(/```[^\n]*\n?/).forEach((part, n) => {
+        if (n % 2) { blocks.push({ kind: 'code', text: part.replace(/\n$/, '') }); return; }
+        let para = [];
+        const flush = () => { if (para.length) { blocks.push({ kind: 'p', text: plain(para.join(' ')) }); para = []; } };
+        part.split('\n').forEach(line => {
+          let m;
+          if (!line.trim()) { flush(); return; }
+          if ((m = line.match(/^#{1,6}\s+(.*)/))) { flush(); blocks.push({ kind: 'h', text: plain(m[1]) }); return; }
+          if ((m = line.match(/^\s*[-*•]\s+(.*)/))) { flush(); blocks.push({ kind: 'li', mark: '•', text: plain(m[1]) }); return; }
+          if ((m = line.match(/^\s*(\d+)[.)]\s+(.*)/))) { flush(); blocks.push({ kind: 'li', mark: m[1] + '.', text: plain(m[2]) }); return; }
+          para.push(line.trim());
+        });
+        flush();
+      });
+      return blocks;
+    }
+
+    async function makePdf(item) {
+      const { PDFDocument, StandardFonts, rgb } = await loadPdfLib();
+      const doc = await PDFDocument.create();
+      doc.setTitle(item.title);
+      doc.setCreator('dtiberiusk.com chat');
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+      const italic = await doc.embedFont(StandardFonts.HelveticaOblique);
+      const mono = await doc.embedFont(StandardFonts.Courier);
+      const navy = rgb(0.102, 0.165, 0.369), grey = rgb(0.35, 0.35, 0.35);
+      const W = 612, H = 792, M = 60, width = W - 2 * M;
+      const when = new Date().toLocaleString([], { dateStyle: 'long', timeStyle: 'short' });
+
+      // The built-in PDF fonts only cover Western characters: swap or drop anything else
+      const fix = (s, f) => {
+        s = s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/–|—/g, '-')
+             .replace(/…/g, '...').replace(/ /g, ' ').replace(/\t/g, '    ')
+             .replace(/[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u200D\uFE0F]/gu, '');       // emoji just disappear
+        let out = '';
+        for (const ch of s) {
+          if (ch === '\n') { out += ch; continue; }
+          try { f.widthOfTextAtSize(ch, 10); out += ch; }
+          catch (e) { const base = ch.normalize('NFKD').replace(/[̀-ͯ]/g, ''); try { f.widthOfTextAtSize(base, 10); out += base; } catch (e2) { out += '?'; } }
+        }
+        return out;
+      };
+      const wrap = (text, f, size, max) => {
+        const fits = t => f.widthOfTextAtSize(t, size) <= max;
+        const lines = [];
+        text.split('\n').forEach(raw => {
+          let line = null;                                   // null = nothing on this line yet
+          raw.split(' ').forEach(word => {
+            const candidate = line === null ? word : line + ' ' + word;
+            if (fits(candidate)) { line = candidate; return; }
+            if (line !== null && line.trim()) lines.push(line.trimEnd());
+            while (!fits(word) && word.length > 1) {         // a single word wider than the page
+              let cut = word.length - 1;
+              while (cut > 1 && !fits(word.slice(0, cut))) cut--;
+              lines.push(word.slice(0, cut));
+              word = word.slice(cut);
+            }
+            line = word;
+          });
+          lines.push((line || '').trimEnd());
+        });
+        return lines;
+      };
+
+      let page, y;
+      const newPage = () => {
+        page = doc.addPage([W, H]);
+        page.drawText('dtiberiusk.com · Chat', { x: M, y: H - 36, size: 8, font, color: grey });
+        const right = fix(when, font);
+        page.drawText(right, { x: W - M - font.widthOfTextAtSize(right, 8), y: H - 36, size: 8, font, color: grey });
+        page.drawLine({ start: { x: M, y: H - 42 }, end: { x: W - M, y: H - 42 }, thickness: 0.5, color: navy });
+        y = H - 70;
+      };
+      const need = h => { if (y - h < M) newPage(); };
+      const lines = (text, f, size, opts) => {
+        const o = Object.assign({ x: M, max: width, lead: size * 1.4, color: rgb(0.1, 0.1, 0.1), first: null }, opts);
+        wrap(fix(text, f), f, size, o.max).forEach((ln, i) => {
+          need(o.lead);
+          if (i === 0 && o.first) page.drawText(o.first, { x: o.x - 14, y, size, font: f, color: o.color });
+          page.drawText(ln, { x: o.x, y, size, font: f, color: o.color });
+          y -= o.lead;
+        });
+      };
+
+      newPage();
+      lines(item.title, bold, 18, { color: navy, lead: 24 });
+      lines((item.model ? item.model + ' · ' : '') + when, font, 9, { color: grey, lead: 14 });
+      y -= 6;
+      if (item.question) {
+        lines('Question: ' + item.question, italic, 10, { color: grey, lead: 14 });
+        y -= 6;
+      }
+      printBlocks(item.answer).forEach(b => {
+        if (b.kind === 'h') { y -= 6; need(30); lines(b.text, bold, 13, { color: navy, lead: 18 }); y -= 2; }
+        else if (b.kind === 'li') { lines(b.text, font, 11, { x: M + 18, max: width - 18, first: fix(b.mark, font) }); y -= 3; }
+        else if (b.kind === 'code') { y -= 2; lines(b.text, mono, 9, { x: M + 10, max: width - 10, lead: 12 }); y -= 8; }
+        else { lines(b.text, font, 11); y -= 7; }
+      });
+
+      const pages = doc.getPages();
+      pages.forEach((p, i) => {
+        const label = 'Page ' + (i + 1) + ' of ' + pages.length;
+        p.drawText(label, { x: W - M - font.widthOfTextAtSize(label, 8), y: 34, size: 8, font, color: grey });
+      });
+      return doc.save();
     }
 
     // ---------- Composer ----------
