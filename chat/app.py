@@ -821,9 +821,10 @@ def weather_line(text, place=""):
             place = ", ".join(x[0]["value"] for x in (area.get("areaName"), area.get("region")) if x)
         line = "%s: %s, %s°F now (feels like %s°F). Today: high %s°F, low %s°F" % (
             place or "Weather", desc, cur["temp_F"], cur["FeelsLikeF"], day["maxtempF"], day["mintempF"])
-        if snow >= 20:
+        show_snow = snow >= 30 or (snow >= 20 and int(day["mintempF"]) <= 34)
+        if show_snow:
             line += ", up to %d%% chance of snow" % snow
-        if rain >= 10 or not snow >= 20:
+        if rain >= 10 or not show_snow:
             line += ", up to %d%% chance of rain" % rain
         return line + ". Wind %s mph." % cur["windspeedMiles"]
     except (ValueError, KeyError, IndexError, TypeError):
@@ -906,10 +907,12 @@ def check_report(report, blocks):
             stats["unsupported"] += 1
             continue
         words = set(re.findall(r"[a-z]{4,}", body.lower()))
-        if any(len(words & k) / max(1, len(words | k)) > 0.45 for k in kept_words):
+        # the same story told twice: mostly the same words, or the same figure plus several shared words
+        if any(len(words & k) / max(1, len(words | k)) > 0.45 or (nums and nums & kn and len(words & k) >= 3)
+               for k, kn in kept_words):
             stats["repeats"] += 1
             continue
-        kept_words.append(words)
+        kept_words.append((words, nums))
         if not cited or cited.lower() != best.lower():
             stats["relabeled"] += 1
         out.append("%s%s (%s)" % (m.group(1), body.rstrip(" ."), best))
