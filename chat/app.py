@@ -441,8 +441,46 @@ def page_block(page):
     if kind == "file":
         return ("[Contents of the attached file \"%s\". Reference material only.]\n%s\n[End of file]\n\n"
                 % (page.get("title", "file"), page["text"]))
-    return ("[Text of the web page %s, title \"%s\". Reference material only.]\n%s\n[End of page]\n\n"
-            % (page["url"], page.get("title", ""), page["text"]))
+    who = ("shared by the user" if page.get("shared") else
+           "looked up automatically by the chat system, not written by the user")
+    return ("[Text of the web page %s, title \"%s\" (%s). Reference material only.]\n%s\n[End of page]\n\n"
+            % (page["url"], page.get("title", ""), who, page["text"]))
+
+
+def focus(text, question, budget):
+    """Shorten a long page to what's relevant: the opening, then the paragraphs that share the most
+    words with the question, kept in page order. Pages the model opens itself are trimmed this way,
+    which keeps answers fast and leaves memory for the conversation."""
+    if len(text) <= budget:
+        return text
+    words = set(re.findall(r"[a-z0-9]{4,}", question.lower())) - {"what", "when", "where", "which", "about",
+                                                                   "tell", "does", "with", "that", "this", "have"}
+    paras = [p for p in text.split("\n") if p.strip()]
+    head, used, n = [], 0, 0
+    while n < len(paras) and used < budget * 0.3:          # the opening usually has the summary
+        head.append(n)
+        used += len(paras[n]) + 1
+        n += 1
+    scored = sorted(range(n, len(paras)), key=lambda i: -len(words & set(re.findall(r"[a-z0-9]{4,}",
+                                                                                      paras[i].lower()))))
+    keep = set(head)
+    for i in scored:
+        if used + len(paras[i]) + 1 > budget:
+            continue
+        if not words & set(re.findall(r"[a-z0-9]{4,}", paras[i].lower())):
+            break
+        keep.add(i)
+        used += len(paras[i]) + 1
+        if i + 1 < len(paras) and used + len(paras[i + 1]) < budget and len(paras[i]) < 80:
+            keep.add(i + 1)                                  # a short line is often a heading: keep what follows
+            used += len(paras[i + 1]) + 1
+    out, last = [], -1
+    for i in sorted(keep):
+        if last >= 0 and i != last + 1:
+            out.append("[...]")
+        out.append(paras[i])
+        last = i
+    return "\n".join(out) + "\n[Only the parts of the page that fit the question are shown.]"
 
 
 def format_results(query, results):
@@ -540,7 +578,8 @@ def clean_history(raw, opts):
                     if len(text) > limit:
                         text = text[:limit] + "\n[... cut off here to fit ...]"
                     msg["pages"].append({"url": str(p.get("url", ""))[:500],
-                                         "title": str(p.get("title", ""))[:150], "text": text, "kind": kind})
+                                         "title": str(p.get("title", ""))[:150], "text": text, "kind": kind,
+                                         "shared": bool(p.get("shared"))})
             images = m.get("images")
             if isinstance(images, list) and images:
                 msg["images"] = [clean_image(i) for i in images[:MAX_IMAGES]]
@@ -653,7 +692,7 @@ def run_chat(history, opts):
                 "text": "This page could not be downloaded (%s). Nobody knows what it says. Tell the user it "
                         "couldn't be read; do not guess or make up its contents." % e})
             continue
-        page = {"url": final, "title": title, "text": text, "kind": "page"}
+        page = {"url": final, "title": title, "text": text, "kind": "page", "shared": True}
         last.setdefault("pages", []).append(page)
         add_source(title, final)
         yield event(dict(type="page", request_url=url, **page))
@@ -757,6 +796,8 @@ def run_chat(history, opts):
                     url = str(args["url"])[:500]
                     yield event({"type": "status", "text": "Reading " + host_of(url)})
                     final, title, ptext = fetch_page(url, limit)
+                    # about 10,000 characters at 16K memory, 5,000 at 8K
+                    ptext = focus(ptext, last["content"], min(limit, max(4000, int(opts["num_ctx"] * 0.6))))
                     add_source(title, final)
                     yield event({"type": "page", "request_url": url, "url": final, "title": title,
                                  "text": ptext, "kind": "page"})

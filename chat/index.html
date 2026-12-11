@@ -786,7 +786,7 @@
       addUser(text, sent);
       const bot = addBot(m ? m.name : '');
       const { answer, failed } = await streamReply(requestBody(convo), bot, ev =>
-        userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind }),
+        userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind, shared: !!ev.shared }),
         ev => { if (convo === messages) showMemory(ev, bot); });
 
       if (answer.trim()) {
