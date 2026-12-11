@@ -806,6 +806,20 @@ COMMON_CAPS = set("""a an and as at but by for from in into is it its of on or t
 _news_lock = threading.Lock()
 
 
+DAY_HEADING = re.compile(r"(?:January|February|March|April|May|June|July|August|September|October|November|"
+                         r"December) \d{1,2}, \d{4} \((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\)")
+
+
+def recent_days(text, days=2):
+    """Wikipedia's Current Events page lists a week of days (newest first) plus side boxes such as
+    Recent deaths. Keep only the newest `days` day sections, so old stories don't come back."""
+    marks = list(DAY_HEADING.finditer(text))
+    if not marks:
+        return text
+    end = marks[days].start() if len(marks) > days else len(text)
+    return text[marks[0].start():end].strip()
+
+
 def weather_line(text, place=""):
     """One line of today's weather from wttr.in's ?format=j1 data (falls back to the first line of
     plain text, e.g. ?format=4)."""
@@ -1038,8 +1052,9 @@ def run_news(do_print, copies, duplex):
     for url, name in sources:
         yield event({"type": "status", "text": "Reading " + name})
         is_weather = name.lower().startswith("weather")
+        by_day = "current_events" in url.lower()
         try:
-            _, _, text = fetch_page(url, 400000 if is_weather else each)
+            _, _, text = fetch_page(url, 400000 if is_weather else (200000 if by_day else each))
         except FetchError as e:
             yield event({"type": "status", "text": "Skipped %s: %s" % (name, e)})
             continue
@@ -1047,6 +1062,8 @@ def run_news(do_print, copies, duplex):
             place = name.partition(":")[2].strip()
             weather = weather_line(text, place)
             continue
+        if by_day:
+            text = recent_days(text, 2)[:each]
         material.append("[Source: %s]\n%s\n[End of %s]" % (name, text, name))
         used.append((url, name))
         blocks.append((name, text))

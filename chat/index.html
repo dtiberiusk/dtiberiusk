@@ -895,14 +895,14 @@
       const box = document.createElement('div');
       box.className = 'newsbox';
       box.innerHTML = '<p>Reads the news sources in <code>chat/news.txt</code>, writes a one-page briefing from them, ' +
-        'and prints it. It also prints by itself every day at 6 AM.</p>';
+        'and prints it two-sided. It also prints by itself every day at 6 AM.</p>';
       bot.body.appendChild(box);
       const row = document.createElement('div');
       row.className = 'printrow';
       row.innerHTML =
         '<label>Copies <select class="copies"><option>1</option><option>2</option><option>3</option>' +
         '<option>4</option><option>5</option></select></label>' +
-        '<label><input type="checkbox" class="duplex"> Two-sided</label>' +
+        '<label><input type="checkbox" class="duplex" checked> Two-sided</label>' +
         '<button type="button" class="go">Make and print</button>' +
         '<button type="button" class="cancel show">Just show it</button>' +
         '<button type="button" class="cancel">Cancel</button>';
@@ -1096,7 +1096,7 @@
       if (!text && !sent.length) return;
       if (!sent.length && /^\/?print\s+news$/i.test(text)) {          // "print news": make it and print it now
         input.value = ''; resize(); closePanel(); addUser(text, []);
-        runNews(null, { print: true, copies: 1, duplex: false });
+        runNews(null, { print: true, copies: 1, duplex: true });        // the news always prints two-sided
         return;
       }
       if (!sent.length && /^\/news$/i.test(text)) {                     // "/news": show the options first
