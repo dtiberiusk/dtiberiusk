@@ -1,0 +1,16 @@
+# Sources for the daily news report (printed at 6 AM, or "print news" in the chat).
+#
+# One source per line:   address | name to show in the report
+# The report only uses what these pages say. Keep it to about 4-7 sources;
+# each one gets an equal share of the model's memory, so fewer sources = more detail each.
+# Lines starting with # are ignored. Changes apply to the next report, no restart.
+
+https://en.wikipedia.org/wiki/Portal:Current_events | Wikipedia Current Events
+https://feeds.bbci.co.uk/news/rss.xml | BBC News
+https://www.theguardian.com/world/rss | The Guardian
+https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml | New York Times
+https://lite.cnn.com/ | CNN
+https://news.ycombinator.com/ | Hacker News (tech)
+
+# Local weather at the top of the report: remove the # and put your town or ZIP code in place of Boston
+# https://wttr.in/Boston?format=4&u | Weather

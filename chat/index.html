@@ -96,6 +96,8 @@
     }
     .code .copy:hover { opacity: 1; }
     .msg.bot .code pre { padding-right: 4.2rem; }
+    .newsbox { font-size: 0.85rem; line-height: 1.5; }
+    .newsbox p { margin: 0 0 0.4rem; }
     .actions { display: flex; gap: 0.9rem; margin-top: 0.45rem; }
     .actions button { font: inherit; font-size: 0.75rem; font-weight: 600; color: #1a2a5e; background: none; border: 0; padding: 0; cursor: pointer; opacity: 0.6; }
     .actions button:hover { opacity: 1; text-decoration: underline; }
@@ -196,6 +198,7 @@
     <span class="state" id="state"><span class="dot"></span><span id="stateText">Checking MediaCenter…</span></span>
     <span class="spacer"></span>
     <span class="meter" id="meter" hidden><span class="bar"><i id="meterFill"></i></span><span id="meterText"></span></span>
+    <button class="link" id="openNews" type="button" title="Make today's news report and print it">News</button>
     <button class="link" id="openSettings" type="button">Settings</button>
     <button class="link" id="newChat" type="button">New chat</button>
     <a class="link" href="../index.html">Home</a>
@@ -205,7 +208,7 @@
     <div class="empty" id="empty">
       <b>Ask me anything</b>
       Runs on MediaCenter, so your chats, pictures and files stay in the house.
-      <div class="tips">Paste a link to have it read · Attach a photo, PDF or text file with <b style="display:inline;font-size:inherit">+</b> or drag it here · Change the model and how it answers in Settings · Print any answer, or a summary of the chat</div>
+      <div class="tips">Paste a link to have it read · Attach a photo, PDF or text file with <b style="display:inline;font-size:inherit">+</b> or drag it here · Change the model and how it answers in Settings · Print any answer, or a summary of the chat · Type <b style="display:inline;font-size:inherit">print news</b> for today's news report</div>
     </div>
   </section>
 
@@ -669,7 +672,8 @@
 
     // ---------- Streaming a reply ----------
     // Sends a request to the chat service and draws the reply into `bot`. Returns {answer, failed}.
-    async function streamReply(body, bot, onPage, onMemory) {
+    async function streamReply(body, bot, onPage, onMemory, extra) {
+      extra = extra || {};
       let answer = '', thought = '', started = Date.now(), failed = false, drawPending = false, finished = false;
       const draw = (final) => {
         bot.body.innerHTML = markdown(answer) + (final ? '' : '<span class="cursor"></span>');
@@ -685,7 +689,7 @@
       sendBtn.textContent = 'Stop';
       sendBtn.classList.add('stop');
       try {
-        const r = await fetch(API + 'chat', {
+        const r = await fetch(API + (extra.path || 'chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
@@ -738,6 +742,7 @@
               bot.div.appendChild(s);
             }
             else if (ev.type === 'memory' && onMemory) onMemory(ev);
+            else if (extra.onEvent && extra.onEvent(ev)) {}
             else if (ev.type === 'error') { failed = true; note(bot, ev.text, true); }
           }
         }
@@ -879,6 +884,67 @@
       });
       bot.div.appendChild(row);
       scroll();
+    }
+
+    // ---------- Daily news report ----------
+    // The same report prints by itself every day at 6 AM (news-report.timer on sbox).
+    function openNews() {
+      const bot = addBot('Daily news report');
+      bot.body.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = 'newsbox';
+      box.innerHTML = '<p>Reads the news sources in <code>chat/news.txt</code>, writes a one-page briefing from them, ' +
+        'and prints it. It also prints by itself every day at 6 AM.</p>';
+      bot.body.appendChild(box);
+      const row = document.createElement('div');
+      row.className = 'printrow';
+      row.innerHTML =
+        '<label>Copies <select class="copies"><option>1</option><option>2</option><option>3</option>' +
+        '<option>4</option><option>5</option></select></label>' +
+        '<label><input type="checkbox" class="duplex"> Two-sided</label>' +
+        '<button type="button" class="go">Make and print</button>' +
+        '<button type="button" class="cancel show">Just show it</button>' +
+        '<button type="button" class="cancel">Cancel</button>';
+      const [showBtn, cancelBtn] = row.querySelectorAll('.cancel');
+      cancelBtn.addEventListener('click', () => bot.div.remove());
+      showBtn.addEventListener('click', () => { if (busy) return; bot.div.remove(); runNews(null, { print: false }); });
+      row.querySelector('.go').addEventListener('click', () => {
+        if (busy) return;
+        const opts = { print: true, copies: Number(row.querySelector('.copies').value),
+                       duplex: row.querySelector('.duplex').checked };
+        bot.div.remove();
+        runNews(null, opts);
+      });
+      bot.div.appendChild(row);
+      scroll(true);
+    }
+
+    async function runNews(_, opts) {
+      if (busy) return;
+      empty.hidden = true;
+      const bot = addBot('Daily news report');
+      let printed = false;
+      const { answer } = await streamReply(opts, bot, null, null, {
+        path: 'news',
+        onEvent: ev => {
+          if (ev.type !== 'printed') return false;
+          printed = true;
+          const d = document.createElement('div');
+          d.textContent = ev.text;
+          bot.notes.appendChild(d);
+          return true;
+        },
+      });
+      if (answer.trim()) {
+        const lines = answer.trim().split('\n');
+        let title = 'Daily News';
+        if (/^#\s+/.test(lines[0])) title = lines.shift().replace(/^#\s+/, '').trim() || title;
+        addActions(bot, { title, model: '', answer: lines.join('\n').trim() });   // Print again from here if wanted
+      } else {
+        bot.body.remove();
+      }
+      if (printed) bot.div.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      input.focus();
     }
 
     // ---------- Laying out the printed page (uses the repo's pdf-lib) ----------
@@ -1027,6 +1093,16 @@
       const sent = attachments.filter(a => !a.error && !(a.kind === 'image' && m && !m.vision));
       const text = input.value.trim();
       if (!text && !sent.length) return;
+      if (!sent.length && /^\/?print\s+news$/i.test(text)) {          // "print news": make it and print it now
+        input.value = ''; resize(); closePanel(); addUser(text, []);
+        runNews(null, { print: true, copies: 1, duplex: false });
+        return;
+      }
+      if (!sent.length && /^\/news$/i.test(text)) {                     // "/news": show the options first
+        input.value = ''; resize(); closePanel(); addUser(text, []);
+        openNews();
+        return;
+      }
       input.value = '';
       attachments = [];
       renderChips();
@@ -1034,6 +1110,8 @@
       closePanel();
       send(text, sent);
     });
+
+    $('openNews').addEventListener('click', () => { if (!busy) { closePanel(); empty.hidden = true; openNews(); } });
 
     $('newChat').addEventListener('click', () => {
       if (busy) busy.abort();

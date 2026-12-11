@@ -28,6 +28,11 @@ MediaCenter. The browser never reaches Ollama itself.
       Passes it to the print service on 127.0.0.1:5000 (printer/app.py). Replies like that service:
       {"ok": true, "job": "HLL2460DW-12"} or {"ok": false, "error": "..."}
 
+  POST /chat/api/news     {"print": true, "copies": 1, "duplex": false}  (or form fields print=1 ...)
+      Makes the daily news report from the sources in chat/news.txt and prints it if asked.
+      Streams like /chat/api/chat: status, text, sources, printed {"job", "text"}, error, done.
+      The 6 AM news-report.timer on sbox calls it with curl -d print=1.
+
   GET  /chat/api/status
       {"online": true, "model": "qwen3.5:4b", "installed": true, "search": false,
        "models": [{"name", "size", "vision", "tools", "thinking"}],
@@ -50,7 +55,7 @@ import re
 import socket
 import threading
 import time
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -184,7 +189,9 @@ def fetch_page(url, limit):
     text = body.decode(r.encoding or "utf-8", errors="replace")
     title = urlparse(url).hostname
     is_page = "html" in ctype or "xml" in ctype or text.lstrip()[:1] == "<"
-    if is_page:
+    if is_page and re.search(r"<(rss|feed)[\s>]", text[:3000], re.I):
+        title, text = read_feed(text, title)
+    elif is_page:
         soup = BeautifulSoup(text, "html.parser")
         if soup.title and soup.title.string:
             title = soup.title.string.strip()[:150]
@@ -201,6 +208,22 @@ def fetch_page(url, limit):
     if len(text) > limit:
         text = text[:limit] + "\n[... page cut off here to fit ...]"
     return url, title, text
+
+
+def read_feed(xml, fallback_title):
+    """An RSS or Atom news feed -> (feed title, "- headline: summary" lines)."""
+    soup = BeautifulSoup(xml, "html.parser")
+    head = soup.find("title")
+    title = head.get_text(strip=True)[:150] if head else fallback_title
+    lines = []
+    for item in soup.find_all(["item", "entry"])[:30]:
+        t = item.find("title")
+        d = item.find(["description", "summary", "content"])
+        headline = t.get_text(" ", strip=True) if t else ""
+        summary = BeautifulSoup(d.get_text(" ", strip=True), "html.parser").get_text(" ", strip=True) if d else ""
+        if headline:
+            lines.append("- %s%s" % (headline, (": " + summary[:300]) if summary and summary != headline else ""))
+    return title, "\n".join(lines)
 
 
 # ---------------------------------------------------------------- web search
@@ -743,6 +766,234 @@ def print_pdf():
         return jsonify(r.json()), r.status_code
     except ValueError:
         return jsonify(ok=False, error="The print service gave an unexpected answer (%d)." % r.status_code), 502
+
+
+# ---------------------------------------------------------------- daily news report
+
+NEWS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "news.txt")
+DEFAULT_NEWS = [
+    ("https://en.wikipedia.org/wiki/Portal:Current_events", "Wikipedia Current Events"),
+    ("https://feeds.bbci.co.uk/news/rss.xml", "BBC News"),
+    ("https://lite.cnn.com/", "CNN"),
+]
+NEWS_PROMPT = (
+    "Write today's printable news briefing for {today} using ONLY the source material below. Do not add "
+    "any fact, name or number that isn't in the sources, and don't guess. Use this layout:\n"
+    "# Daily News: {today}\n"
+    "{weather}"
+    "## Top stories\n"
+    "5 to 7 bullets with the most important stories, one or two sentences each.\n"
+    "## World\n## U.S.\n## Business and technology\n## Other\n"
+    "Under each of those, 2 to 5 bullets of one sentence each. Leave out a section if the sources have "
+    "nothing for it, and don't repeat a story that is already in Top stories. End every bullet with its "
+    "source in parentheses, for example (BBC News). No introduction and no closing remarks.\n\n"
+    "Source material:\n\n{material}"
+)
+_news_lock = threading.Lock()
+
+
+def news_sources():
+    """(address, name) pairs from chat/news.txt, re-read every time."""
+    try:
+        with open(NEWS_FILE, encoding="utf-8", errors="replace") as f:
+            raw = f.read().splitlines()
+    except OSError:
+        return DEFAULT_NEWS
+    out = []
+    for line in raw:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        url, _, name = line.partition("|")
+        url, name = url.strip(), name.strip()
+        if re.match(r"^https?://\S+$", url):
+            out.append((url, name or host_of(url)))
+    return out[:10] or DEFAULT_NEWS
+
+
+def news_pdf(report, model_name, sources):
+    """Lay the report out as a Letter PDF. Returns (bytes, filename, mimetype); plain text if
+    reportlab isn't installed (sudo apt install python3-reportlab)."""
+    try:
+        from io import BytesIO
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.lib.units import inch
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+    except ImportError:
+        plain = re.sub(r"\*\*([^*]+)\*\*", r"\1", report)
+        plain = re.sub(r"^#+\s*", "", plain, flags=re.M)
+        footer = "\n\nSources: %s\nWritten by %s on MediaCenter. Check important details at the source.\n" % (
+            ", ".join(n for _, n in sources), model_name)
+        return (plain + footer).encode("utf-8"), "news.txt", "text/plain"
+
+    regular, bold = "Helvetica", "Helvetica-Bold"
+    dejavu = "/usr/share/fonts/truetype/dejavu/"
+    try:                                    # covers far more characters than the built-in fonts
+        pdfmetrics.registerFont(TTFont("DejaVuSans", dejavu + "DejaVuSans.ttf"))
+        pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", dejavu + "DejaVuSans-Bold.ttf"))
+        regular, bold = "DejaVuSans", "DejaVuSans-Bold"
+    except Exception:
+        pass
+    navy = colors.HexColor("#1a2a5e")
+    grey = colors.HexColor("#555555")
+    st = {
+        "title": ParagraphStyle("title", fontName=bold, fontSize=18, leading=22, textColor=navy, spaceAfter=2),
+        "meta": ParagraphStyle("meta", fontName=regular, fontSize=8.5, leading=11, textColor=grey, spaceAfter=8),
+        "h": ParagraphStyle("h", fontName=bold, fontSize=12, leading=15, textColor=navy, spaceBefore=8, spaceAfter=3),
+        "li": ParagraphStyle("li", fontName=regular, fontSize=10, leading=13, leftIndent=12, bulletIndent=2, spaceAfter=3),
+        "p": ParagraphStyle("p", fontName=regular, fontSize=10, leading=13, spaceAfter=5),
+        "foot": ParagraphStyle("foot", fontName=regular, fontSize=7.5, leading=10, textColor=grey, spaceBefore=10),
+    }
+
+    def inline(t):
+        t = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
+        return re.sub(r"`([^`]+)`", r"\1", t)
+
+    story, title = [], "Daily News"
+    for line in report.splitlines():
+        line = line.rstrip()
+        if not line.strip():
+            continue
+        m = re.match(r"^#\s+(.*)", line)
+        if m and not story:
+            title = m.group(1).strip()
+            story.append(Paragraph(inline(title), st["title"]))
+            story.append(Paragraph(inline("%s · written by %s on MediaCenter" % (
+                datetime.now().strftime("%A, %B %d, %Y, %I:%M %p").replace(" 0", " "), model_name)), st["meta"]))
+            continue
+        m = re.match(r"^#{1,6}\s+(.*)", line)
+        if m:
+            story.append(Paragraph(inline(m.group(1)), st["h"]))
+            continue
+        m = re.match(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)", line)
+        if m:
+            story.append(Paragraph(inline(m.group(1)), st["li"], bulletText="•"))
+            continue
+        story.append(Paragraph(inline(line), st["p"]))
+    if not story or story[0].style.name != "title":
+        story.insert(0, Paragraph(inline(title), st["title"]))
+    story.append(Spacer(1, 6))
+    story.append(Paragraph(inline("Sources: " + ", ".join(n for _, n in sources) +
+                                  ". Written by a small AI model from those pages; check important details at the source."),
+                           st["foot"]))
+
+    def page_number(canvas, doc):
+        canvas.setFont(regular, 7.5)
+        canvas.setFillColor(grey)
+        canvas.drawRightString(letter[0] - 0.7 * inch, 0.45 * inch, "dtiberiusk.com · page %d" % doc.page)
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=0.75 * inch, rightMargin=0.75 * inch,
+                            topMargin=0.6 * inch, bottomMargin=0.7 * inch, title=title, author="dtiberiusk.com chat")
+    doc.build(story, onFirstPage=page_number, onLaterPages=page_number)
+    return buf.getvalue(), "news.pdf", "application/pdf"
+
+
+def send_to_printer(data, filename, mimetype, copies=1, duplex=False):
+    form = {"copies": str(min(5, max(1, copies)))}
+    if duplex:
+        form["duplex"] = "1"
+    try:
+        r = local.post(PRINT_URL, files={"file": (filename, data, mimetype)}, data=form, timeout=30)
+        reply = r.json()
+    except (requests.RequestException, ValueError):
+        return {"ok": False, "error": "The print service on sbox isn't running."}
+    return reply if isinstance(reply, dict) else {"ok": False, "error": "Unexpected answer from the print service."}
+
+
+def run_news(do_print, copies, duplex):
+    """Make the daily news report, streaming progress; print it if asked."""
+    models = {m["name"]: m for m in installed_models()}       # raises OllamaDown if MediaCenter is off
+    model = DEFAULT_MODEL if DEFAULT_MODEL in models else next(iter(models), DEFAULT_MODEL)
+    caps = models.get(model, {"thinking": False})
+    ctx = DEFAULT_CTX
+    sources = news_sources()
+    room = int(ctx * 3.5) - 7000 - len(NEWS_PROMPT)            # leave ~2,000 tokens for the report
+    each = max(1500, room // max(1, len(sources)))
+
+    material, used, weather = [], [], ""
+    for url, name in sources:
+        yield event({"type": "status", "text": "Reading " + name})
+        try:
+            _, _, text = fetch_page(url, each)
+        except FetchError as e:
+            yield event({"type": "status", "text": "Skipped %s: %s" % (name, e)})
+            continue
+        if name.lower().startswith("weather"):
+            weather = text.strip().splitlines()[0][:200]
+            continue
+        material.append("[Source: %s]\n%s\n[End of %s]" % (name, text, name))
+        used.append((url, name))
+    if len(used) < 2:
+        yield event({"type": "error", "text": "Couldn't read enough news sources (%d of %d), so no report was made."
+                     % (len(used), len(sources))})
+        return
+
+    today = date.today().strftime("%A, %B %d, %Y")
+    prompt = NEWS_PROMPT.format(today=today, material="\n\n".join(material),
+                                weather=("Then one line: **Weather:** %s\n" % weather) if weather else "")
+    opts = {"model": model, "num_ctx": ctx, "thinking": caps["thinking"], "think": False}
+    yield event({"type": "status", "text": "Writing the report with %s" % model})
+    report = ""
+    for chunk in ollama_stream([{"role": "system", "content": "You write accurate, neutral news briefings."},
+                                {"role": "user", "content": prompt}], opts, use_tools=False):
+        piece = (chunk.get("message") or {}).get("content")
+        if piece:
+            report += piece
+            yield event({"type": "text", "text": piece})
+    report = report.strip()
+    if len(report) < 200:
+        yield event({"type": "error", "text": "The report came out empty, so nothing was printed."})
+        return
+    yield event({"type": "sources", "items": [{"title": n, "url": u} for u, n in used]})
+
+    if do_print:
+        yield event({"type": "status", "text": "Printing"})
+        data, filename, mimetype = news_pdf(report, model, used)
+        reply = send_to_printer(data, filename, mimetype, copies, duplex)
+        if reply.get("ok"):
+            yield event({"type": "printed", "job": reply.get("job"),
+                         "text": "Sent to the printer" + (" (job %s)" % reply["job"] if reply.get("job") else "") + "."})
+        else:
+            yield event({"type": "error", "text": "Couldn't print: " + str(reply.get("error", "unknown error"))})
+
+
+@app.post("/chat/api/news")
+def news():
+    """Make (and optionally print) the daily news report. Used by the chat page and by the
+    6 AM news-report.timer on sbox (curl -d print=1)."""
+    data = request.get_json(silent=True) or request.form
+    truthy = lambda v: str(v).lower() in ("1", "true", "yes", "on")
+    do_print = truthy(data.get("print", "0"))
+    try:
+        copies = int(data.get("copies", 1))
+    except (TypeError, ValueError):
+        copies = 1
+    duplex = truthy(data.get("duplex", "0"))
+
+    def generate():
+        if not _news_lock.acquire(blocking=False):
+            yield event({"type": "error", "text": "A news report is already being made. Try again in a minute."})
+            yield event({"type": "done"})
+            return
+        try:
+            yield from run_news(do_print, copies, duplex)
+        except OllamaDown:
+            yield event({"type": "error", "text": "MediaCenter is off, or Ollama isn't running on it."})
+        except Exception as e:
+            app.logger.exception("news report failed")
+            yield event({"type": "error", "text": "Something went wrong: %s" % e})
+        finally:
+            _news_lock.release()
+        yield event({"type": "done"})
+
+    return Response(generate(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/chat/api/status")
