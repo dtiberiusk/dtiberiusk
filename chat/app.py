@@ -476,7 +476,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r6"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-11 r7"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -494,10 +494,16 @@ def _stems(text):
     """Rough word stems, so "draws" matches "draw" and "winning" matches "win"."""
     out = set()
     for w in re.findall(r"[a-z0-9]{3,}", text.lower()):
-        for end in ("ings", "ing", "ies", "es", "ed", "s"):
-            if w.endswith(end) and len(w) - len(end) >= 3:
-                w = w[:-len(end)]
-                break
+        if w.endswith("ies") and len(w) > 4:
+            w = w[:-3] + "y"                                  # countries -> country
+        elif w.endswith("es") and w[:-2].endswith(("s", "x", "z", "ch", "sh")) and len(w) > 4:
+            w = w[:-2]                                        # matches -> match
+        elif w.endswith("s") and not w.endswith(("ss", "us", "is")) and len(w) > 3:
+            w = w[:-1]                                        # games -> game, draws -> draw
+        elif w.endswith("ing") and len(w) > 5:
+            w = w[:-3]                                        # winning -> winn (close enough to match "winner"?)
+        elif w.endswith("ed") and len(w) > 4:
+            w = w[:-2]
         out.add(w)
     return out
 
@@ -867,8 +873,9 @@ def run_chat(history, opts):
                 elif name == "fetch_page" and args.get("url"):
                     url = str(args["url"])[:500]
                     yield event({"type": "status", "text": "Reading " + host_of(url)})
-                    final, title, ptext = fetch_page(url, limit)
-                    # about 10,000 characters at 16K memory, 5,000 at 8K
+                    # read the whole page (up to 400,000 characters) and keep it on sbox; the model gets
+                    # the parts that fit the question (about 10,000 characters at 16K memory, 5,000 at 8K)
+                    final, title, ptext = fetch_page(url, 400000)
                     remember_page(final, ptext)
                     ptext = focus(ptext, last["content"], page_budget)
                     add_source(title, final)
