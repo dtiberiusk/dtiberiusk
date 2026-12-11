@@ -788,6 +788,9 @@ NEWS_PROMPT = (
     "- Each story appears only once in the whole briefing.\n"
     "- End every bullet with the name of the source it came from in parentheses, for example (BBC News), "
     "using the name from that source's label. Never cite outlets mentioned inside the text, such as Reuters or AFP.\n"
+    "- Start every bullet with a short headline of 3 to 8 words in bold, in sentence case (capitalize only "
+    "the first word and names), then a colon, then one or two sentences. Example:\n"
+    "  - **Storm floods coastal towns:** Heavy rain flooded three towns on Tuesday, officials said. (BBC News)\n"
     "Layout:\n"
     "# Daily News: {today}\n"
     "{weather}"
@@ -898,7 +901,13 @@ def check_report(report, blocks):
         tail = re.search(r"\s*(?:\(([^()]{2,60})\)|\[(?:Source:\s*)?([^\[\]]{2,60})\])\s*\.?$", body)
         if tail:
             cited, body = (tail.group(1) or tail.group(2)).strip(), body[:tail.start()].rstrip()
-        names, nums = key_terms(body)
+        hm = re.match(r"^\*\*(.+?)\*\*\s*:?\s*(.*)$", body)
+        headline, rest = (hm.group(1).strip().rstrip(":").strip(), hm.group(2).strip()) if hm else ("", body)
+        names, nums = key_terms(rest)
+        if headline:                                   # names and figures in a headline must be real too
+            h_names, h_nums = key_terms(headline)
+            names |= {n for n in h_names if n != headline.split()[0].lower().strip(".'")}
+            nums |= h_nums
         terms = names | nums
         best, best_score = None, -1.0
         for name, text in texts:
@@ -909,18 +918,18 @@ def check_report(report, blocks):
                 if nums and not all(n in text for n in nums):
                     score = min(score, 0.5)
             else:
-                words = [w for w in re.findall(r"[a-z]{5,}", body.lower())]
+                words = [w for w in re.findall(r"[a-z]{5,}", rest.lower())]
                 score = sum(1 for w in words if w in text) / len(words) if words else 0
             if score > best_score:
                 best, best_score = name, score
         # the wording has to come from somewhere too, not just the names (catches stretched headlines)
-        long_words = re.findall(r"[a-z]{5,}", body.lower())
+        long_words = re.findall(r"[a-z]{5,}", rest.lower())
         coverage = max((sum(1 for w in long_words if w in text) / len(long_words) for _, text in texts),
                        default=0) if long_words else 1
         if best is None or coverage < (0.4 if terms else 0.5) or (terms and best_score < 0.75):
             stats["unsupported"] += 1
             continue
-        words = set(re.findall(r"[a-z]{4,}", body.lower()))
+        words = set(re.findall(r"[a-z]{4,}", rest.lower()))
         # the same story told twice: mostly the same words, or the same figure plus several shared words
         if any(len(words & k) / max(1, len(words | k)) > 0.45 or (nums and nums & kn and len(words & k) >= 3)
                for k, kn in kept_words):
@@ -929,7 +938,10 @@ def check_report(report, blocks):
         kept_words.append((words, nums))
         if not cited or cited.lower() != best.lower():
             stats["relabeled"] += 1
-        out.append("%s%s (%s)" % (m.group(1), body.rstrip(" ."), best))
+        rest = rest.rstrip(" ")
+        if not rest.endswith((".", "!", "?", '"', "'")):
+            rest += "."
+        out.append("%s%s%s (%s)" % (m.group(1), ("**%s:** " % headline) if headline else "", rest, best))
         stats["kept"] += 1
     # drop section headings left with nothing under them
     final = []
@@ -943,86 +955,184 @@ def check_report(report, blocks):
     return "\n".join(final).strip(), stats
 
 
+NEWS_MASTHEAD = os.environ.get("NEWS_MASTHEAD", "The Daily Brief")
+NEWS_PLACE = os.environ.get("NEWS_PLACE", "Falls Church, Virginia")
+NEWS_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:\*\*(.+?)\*\*\s*:?\s*)?(.*?)\s*(?:\(([^()]{2,60})\))?\s*$")
+
+
+def parse_report(report):
+    """The checked report -> (weather, [(section, [(headline, text, source)])])."""
+    weather, sections = "", []
+    for line in report.splitlines():
+        line = line.strip()
+        if not line or line.startswith("# "):
+            continue
+        if line.startswith("**Weather:**"):
+            weather = line.replace("**Weather:**", "").strip()
+            continue
+        m = re.match(r"^#{2,6}\s+(.*)", line)
+        if m:
+            sections.append((m.group(1).strip(), []))
+            continue
+        m = NEWS_ITEM.match(line)
+        if m:
+            if not sections:
+                sections.append(("Top stories", []))
+            headline = (m.group(1) or "").strip().rstrip(":")
+            sections[-1][1].append((headline, m.group(2).strip(), (m.group(3) or "").strip()))
+    return weather, [(name, items) for name, items in sections if items]
+
+
 def news_pdf(report, model_name, sources):
-    """Lay the report out as a Letter PDF. Returns (bytes, filename, mimetype); plain text if
-    reportlab isn't installed (sudo apt install python3-reportlab)."""
+    """Lay the report out like a newspaper front page (Letter, three columns). Returns
+    (bytes, filename, mimetype); plain text if reportlab isn't installed."""
     try:
         from io import BytesIO
         from reportlab.lib import colors
+        from reportlab.lib.enums import TA_CENTER, TA_LEFT
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import ParagraphStyle
         from reportlab.lib.units import inch
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+        from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, FrameBreak, HRFlowable,
+                                        KeepTogether, NextPageTemplate, PageTemplate, Paragraph, Spacer, Table,
+                                        TableStyle)
     except ImportError:
         plain = re.sub(r"\*\*([^*]+)\*\*", r"\1", report)
         plain = re.sub(r"^#+\s*", "", plain, flags=re.M)
         footer = "\n\nSources: %s\nWritten by %s on MediaCenter. Check important details at the source.\n" % (
             ", ".join(n for _, n in sources), model_name)
-        return (plain + footer).encode("utf-8"), "news.txt", "text/plain"
+        return (NEWS_MASTHEAD.upper() + "\n\n" + plain + footer).encode("utf-8"), "news.txt", "text/plain"
 
-    regular, bold = "Helvetica", "Helvetica-Bold"
-    dejavu = "/usr/share/fonts/truetype/dejavu/"
-    try:                                    # covers far more characters than the built-in fonts
-        pdfmetrics.registerFont(TTFont("DejaVuSans", dejavu + "DejaVuSans.ttf"))
-        pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", dejavu + "DejaVuSans-Bold.ttf"))
-        regular, bold = "DejaVuSans", "DejaVuSans-Bold"
-    except Exception:
-        pass
-    navy = colors.HexColor("#1a2a5e")
-    grey = colors.HexColor("#555555")
-    st = {
-        "title": ParagraphStyle("title", fontName=bold, fontSize=18, leading=22, textColor=navy, spaceAfter=2),
-        "meta": ParagraphStyle("meta", fontName=regular, fontSize=8.5, leading=11, textColor=grey, spaceAfter=8),
-        "h": ParagraphStyle("h", fontName=bold, fontSize=12, leading=15, textColor=navy, spaceBefore=8, spaceAfter=3),
-        "li": ParagraphStyle("li", fontName=regular, fontSize=10, leading=13, leftIndent=12, bulletIndent=2, spaceAfter=3),
-        "p": ParagraphStyle("p", fontName=regular, fontSize=10, leading=13, spaceAfter=5),
-        "foot": ParagraphStyle("foot", fontName=regular, fontSize=7.5, leading=10, textColor=grey, spaceBefore=10),
+    # Fonts: a Times-like newspaper face if installed (fonts-liberation), else DejaVu Serif, else built-in Times
+    fonts = {"r": "Times-Roman", "b": "Times-Bold", "i": "Times-Italic", "bi": "Times-BoldItalic"}
+    for folder, files in (("/usr/share/fonts/truetype/liberation/", ("LiberationSerif-Regular.ttf",
+                           "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf")),
+                          ("/usr/share/fonts/truetype/dejavu/", ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf",
+                           "DejaVuSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf"))):
+        try:
+            for key, f in zip(("r", "b", "i", "bi"), files):
+                pdfmetrics.registerFont(TTFont("News-" + key, folder + f))
+            fonts = {k: "News-" + k for k in fonts}
+            break
+        except Exception:
+            continue
+    ink, grey = colors.HexColor("#111111"), colors.HexColor("#555555")
+
+    def st(name, **kw):
+        base = dict(fontName=fonts["r"], fontSize=9.5, leading=12, textColor=ink)
+        base.update(kw)
+        return ParagraphStyle(name, **base)
+    S = {
+        "mast": st("mast", fontName=fonts["b"], fontSize=40, leading=44, alignment=TA_CENTER),
+        "dateline": st("dateline", fontSize=8.5, leading=11, alignment=TA_CENTER, textColor=grey),
+        "wxlabel": st("wxlabel", fontName=fonts["b"], fontSize=8, leading=10),
+        "wx": st("wx", fontSize=9, leading=11.5),
+        "leadhead": st("leadhead", fontName=fonts["b"], fontSize=24, leading=27, alignment=TA_CENTER, spaceAfter=4),
+        "leadtext": st("leadtext", fontSize=11.5, leading=14.5, alignment=TA_CENTER, spaceAfter=2),
+        "leadsrc": st("leadsrc", fontName=fonts["i"], fontSize=8, leading=10, alignment=TA_CENTER, textColor=grey),
+        "section": st("section", fontName=fonts["b"], fontSize=9, leading=11, spaceBefore=2, spaceAfter=3),
+        "head": st("head", fontName=fonts["b"], fontSize=11.5, leading=13.5, spaceAfter=1.5),
+        "text": st("text", fontSize=9.5, leading=12, alignment=TA_LEFT),
+        "src": st("src", fontName=fonts["i"], fontSize=7.5, leading=9.5, textColor=grey, spaceAfter=7),
+        "foot": st("foot", fontName=fonts["i"], fontSize=7, leading=9, textColor=grey),
     }
 
-    def inline(t):
+    def esc(t):
         t = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        t = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
-        return re.sub(r"`([^`]+)`", r"\1", t)
+        return re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", t)
 
-    story, title = [], "Daily News"
-    for line in report.splitlines():
-        line = line.rstrip()
-        if not line.strip():
-            continue
-        m = re.match(r"^#\s+(.*)", line)
-        if m and not story:
-            title = m.group(1).strip()
-            story.append(Paragraph(inline(title), st["title"]))
-            story.append(Paragraph(inline("%s · written by %s on MediaCenter" % (
-                datetime.now().strftime("%A, %B %d, %Y, %I:%M %p").replace(" 0", " "), model_name)), st["meta"]))
-            continue
-        m = re.match(r"^#{1,6}\s+(.*)", line)
-        if m:
-            story.append(Paragraph(inline(m.group(1)), st["h"]))
-            continue
-        m = re.match(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)", line)
-        if m:
-            story.append(Paragraph(inline(m.group(1)), st["li"], bulletText="•"))
-            continue
-        story.append(Paragraph(inline(line), st["p"]))
-    if not story or story[0].style.name != "title":
-        story.insert(0, Paragraph(inline(title), st["title"]))
-    story.append(Spacer(1, 6))
-    story.append(Paragraph(inline("Sources: " + ", ".join(n for _, n in sources) +
-                                  ". Written by a small AI model from those pages; check important details at the source."),
-                           st["foot"]))
+    def spaced_caps(t):
+        return esc(t.upper())
 
-    def page_number(canvas, doc):
-        canvas.setFont(regular, 7.5)
+    weather, sections = parse_report(report)
+    now = datetime.now()
+    when = now.strftime("%A, %B %d, %Y").replace(" 0", " ")
+
+    W, H = letter
+    M = 0.5 * inch
+    width = W - 2 * M
+    top_h = 2.95 * inch                      # masthead + weather + lead story on page 1
+    gap = 0.22 * inch
+    col_w = (width - 2 * gap) / 3
+
+    def columns(height, y):
+        return [Frame(M + i * (col_w + gap), y, col_w, height, leftPadding=0, rightPadding=0,
+                      topPadding=0, bottomPadding=0, id="col%d" % i) for i in range(3)]
+
+    def decorate(canvas, doc):
+        canvas.saveState()
+        canvas.setStrokeColor(colors.HexColor("#999999"))
+        canvas.setLineWidth(0.4)
+        first = doc.page == 1
+        col_top = (H - M - top_h - 0.08 * inch) if first else (H - M - 0.3 * inch)
+        for i in (1, 2):                                       # thin rules between the columns
+            x = M + i * (col_w + gap) - gap / 2
+            canvas.line(x, M + 0.32 * inch, x, col_top)
+        canvas.setFont(fonts["i"], 7)
         canvas.setFillColor(grey)
-        canvas.drawRightString(letter[0] - 0.7 * inch, 0.45 * inch, "dtiberiusk.com · page %d" % doc.page)
+        if not first:
+            canvas.drawString(M, H - M - 0.12 * inch, "%s · %s" % (NEWS_MASTHEAD, when))
+        canvas.drawRightString(W - M, M + 0.05 * inch, "Page %d" % doc.page)
+        canvas.restoreState()
 
+    story = [
+        Paragraph(esc(NEWS_MASTHEAD), S["mast"]),
+        HRFlowable(width="100%", thickness=2.2, color=ink, spaceBefore=4, spaceAfter=1.5),
+        HRFlowable(width="100%", thickness=0.6, color=ink, spaceAfter=3),
+        Paragraph("%s &nbsp;·&nbsp; %s &nbsp;·&nbsp; Morning edition &nbsp;·&nbsp; Made at home"
+                  % (esc(when), esc(NEWS_PLACE)), S["dateline"]),
+        HRFlowable(width="100%", thickness=0.6, color=ink, spaceBefore=3, spaceAfter=6),
+    ]
+    if weather:
+        box = Table([[Paragraph(spaced_caps("Weather"), S["wxlabel"]), Paragraph(esc(weather), S["wx"])]],
+                    colWidths=[0.95 * inch, width - 0.95 * inch])
+        box.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, ink), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                 ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                                 ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+        story += [box, Spacer(1, 8)]
+
+    # Lead story: the first top story, across the full width
+    if sections:
+        lead_head, lead_text, lead_src = sections[0][1].pop(0)
+        if not lead_head:
+            words = lead_text.split()
+            lead_head, lead_text = " ".join(words[:9]).rstrip(",;:") + ("…" if len(words) > 9 else ""), lead_text
+        story += [Paragraph(esc(lead_head), S["leadhead"]), Paragraph(esc(lead_text), S["leadtext"])]
+        if lead_src:
+            story.append(Paragraph(esc(lead_src), S["leadsrc"]))
+        sections = [(n, items) for n, items in sections if items]
+    # Make the top area exactly as tall as the masthead, weather and lead story need
+    top_h = sum(f.wrap(width, H)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in story) + 0.12 * inch
+    top_h = min(max(top_h, 1.6 * inch), H * 0.55)
+    page1 = PageTemplate(id="front", onPage=decorate, frames=[
+        Frame(M, H - M - top_h, width, top_h, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0, id="top")]
+        + columns(H - 2 * M - top_h - 0.42 * inch, M + 0.32 * inch))
+    later = PageTemplate(id="inside", onPage=decorate,
+                         frames=columns(H - 2 * M - 0.62 * inch, M + 0.32 * inch))
     buf = BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=0.75 * inch, rightMargin=0.75 * inch,
-                            topMargin=0.6 * inch, bottomMargin=0.7 * inch, title=title, author="dtiberiusk.com chat")
-    doc.build(story, onFirstPage=page_number, onLaterPages=page_number)
+    doc = BaseDocTemplate(buf, pagesize=letter, leftMargin=M, rightMargin=M, topMargin=M, bottomMargin=M,
+                          title="%s · %s" % (NEWS_MASTHEAD, when), author="dtiberiusk.com chat",
+                          pageTemplates=[page1, later])
+
+    story += [NextPageTemplate("inside"), FrameBreak()]
+
+    for name, items in sections:
+        label = "More top stories" if name.lower() == "top stories" else name
+        heading = [HRFlowable(width="100%", thickness=1.4, color=ink, spaceBefore=2, spaceAfter=2),
+                   Paragraph(spaced_caps(label), S["section"]),
+                   HRFlowable(width="100%", thickness=0.4, color=ink, spaceAfter=5)]
+        for n, (head, text, src) in enumerate(items):
+            piece = ([Paragraph(esc(head), S["head"])] if head else []) + [Paragraph(esc(text), S["text"])]
+            piece.append(Paragraph(esc(src), S["src"]) if src else Spacer(1, 7))
+            story.append(KeepTogether((heading if n == 0 else []) + piece))   # a heading never ends a column
+
+    story += [CondPageBreak(0.6 * inch), HRFlowable(width="100%", thickness=0.4, color=grey, spaceBefore=4, spaceAfter=3),
+              Paragraph(esc("Sources: %s. Written by %s on MediaCenter using only these pages, then checked line "
+                            "by line against them. Check important details at the source."
+                            % (", ".join(n for _, n in sources), model_name)), S["foot"])]
+    doc.build(story)
     return buf.getvalue(), "news.pdf", "application/pdf"
 
 
