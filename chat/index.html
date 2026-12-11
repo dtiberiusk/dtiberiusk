@@ -71,6 +71,16 @@
     .notes { font-size: 0.78rem; opacity: 0.75; margin-bottom: 0.3rem; }
     .notes div::before { content: "› "; }
     .notes .bad { opacity: 1; color: #8a2b1e; }
+    .notes details { display: inline; }
+    .notes summary { cursor: pointer; display: inline; }
+    .notes summary::-webkit-details-marker { display: none; }
+    .notes summary::after { content: " (show what it read)"; text-decoration: underline; opacity: 0.8; }
+    .notes details[open] summary::after { content: " (hide)"; }
+    .notes details pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; font-size: 0.75rem;
+      background: rgba(26,42,94,0.05); border: 1px solid rgba(26,42,94,0.2); padding: 0.5rem; margin: 0.3rem 0; }
+    .body table { border-collapse: collapse; margin: 0.5rem 0; font-size: 0.9rem; }
+    .body th, .body td { border: 1px solid rgba(26,42,94,0.35); padding: 0.25rem 0.5rem; text-align: left; }
+    .body th { background: rgba(26,42,94,0.08); }
     details.thinking { font-size: 0.8rem; margin-bottom: 0.4rem; }
     details.thinking summary { cursor: pointer; opacity: 0.75; }
     details.thinking .thought {
@@ -545,8 +555,18 @@
           if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; }
           if (list) { out.push('</' + list + '>'); list = null; }
         };
+        let table = null;
+        const endTable = () => {
+          if (!table) return;
+          const rows = table.filter(r => !/^\s*\|?\s*:?-{2,}/.test(r));
+          const cells = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => inline(c.trim()));
+          out.push('<table>' + rows.map((r, i) => '<tr>' + cells(r).map(c => i ? '<td>' + c + '</td>' : '<th>' + c + '</th>').join('') + '</tr>').join('') + '</table>');
+          table = null;
+        };
         part.split('\n').forEach(line => {
           let m;
+          if (/^\s*\|.*\|\s*$/.test(line)) { if (para.length || list) flush(); (table = table || []).push(line); return; }
+          endTable();
           if (!line.trim()) { flush(); return; }
           if ((m = line.match(/^#{1,6}\s+(.*)/))) { flush(); out.push('<h3>' + inline(m[1]) + '</h3>'); return; }
           if ((m = line.match(/^\s*[-*•]\s+(.*)/)) || (m = line.match(/^\s*\d+[.)]\s+(.*)/))) {
@@ -559,6 +579,7 @@
           if (list) { out.push('</' + list + '>'); list = null; }
           para.push(line);
         });
+        endTable();
         flush();
       });
       return out.join('');
@@ -612,6 +633,18 @@
       const d = document.createElement('div');
       d.textContent = text;
       if (bad) d.className = 'bad';
+      bot.notes.appendChild(d);
+    }
+    // A note you can click to see the exact text the model was given
+    function pageNote(bot, label, text) {
+      const d = document.createElement('div');
+      const det = document.createElement('details');
+      const sum = document.createElement('summary');
+      sum.textContent = label;
+      const pre = document.createElement('pre');
+      pre.textContent = text || '';
+      det.append(sum, pre);
+      d.appendChild(det);
       bot.notes.appendChild(d);
     }
 
@@ -727,7 +760,10 @@
             else if (ev.type === 'status') { note(bot, ev.text); scroll(); }
             else if (ev.type === 'page') {
               if (onPage) onPage(ev);
-              if (ev.kind !== 'search') note(bot, 'Read: ' + host(ev.url) + (ev.title ? ' — ' + ev.title : ''));
+              if (ev.kind !== 'search') pageNote(bot, 'Read: ' + host(ev.url) + (ev.title ? ' — ' + ev.title : ''), ev.text);
+            }
+            else if (ev.type === 'reread') {
+              pageNote(bot, 'Looked again at ' + host(ev.url) + ' for this question', ev.text);
             }
             else if (ev.type === 'sources' && ev.items.length) {
               const s = document.createElement('div');

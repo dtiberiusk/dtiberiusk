@@ -476,6 +476,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
+APP_VERSION = "2026-12-11 r6"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -813,6 +814,8 @@ def run_chat(history, opts):
                 full = PAGE_CACHE[p["url"]][1]
                 p["text"] = focus(full, last["content"] + " " + last["content"] + " " + m.get("content", ""),
                                   page_budget)
+                if m is not last:
+                    yield event({"type": "reread", "url": p["url"], "title": p.get("title", ""), "text": p["text"]})
 
     before = history
     history = fit(history, opts)
@@ -1691,7 +1694,8 @@ def status():
     except OllamaDown:
         models, online = [], False
     return jsonify(online=online, model=DEFAULT_MODEL, installed=any(m["name"] == DEFAULT_MODEL for m in models),
-                   search=bool(SEARCH_KEY), models=models, num_ctx=DEFAULT_CTX, ctx_options=CTX_OPTIONS)
+                   search=bool(SEARCH_KEY), models=models, num_ctx=DEFAULT_CTX, ctx_options=CTX_OPTIONS,
+                   version=APP_VERSION)
 
 
 if __name__ == "__main__":
