@@ -535,6 +535,8 @@ def ollama_stream(messages, opts, use_tools):
         "stream": True,
         "options": {"num_ctx": opts["num_ctx"]},
     }
+    if opts.get("temperature") is not None:
+        body["options"]["temperature"] = opts["temperature"]
     if opts["thinking"]:
         body["think"] = opts["think"]        # only models that can think accept this
     if use_tools:
@@ -777,19 +779,56 @@ DEFAULT_NEWS = [
     ("https://lite.cnn.com/", "CNN"),
 ]
 NEWS_PROMPT = (
-    "Write today's printable news briefing for {today} using ONLY the source material below. Do not add "
-    "any fact, name or number that isn't in the sources, and don't guess. Use this layout:\n"
+    "Write today's printable news briefing for {today} using ONLY the source material below.\n"
+    "Rules:\n"
+    "- Every name, number and claim must come from the sources. Don't add details, causes or figures that "
+    "aren't written there, and don't guess.\n"
+    "- If a source only gives a headline, keep the bullet to what the headline says.\n"
+    "- Use mainly the most recent one or two days of news.\n"
+    "- Each story appears only once in the whole briefing.\n"
+    "- End every bullet with the name of the source it came from, exactly as written in its [Source: ...] "
+    "label, in parentheses. Never cite outlets mentioned inside the text, such as (Reuters) or (AFP).\n"
+    "Layout:\n"
     "# Daily News: {today}\n"
     "{weather}"
     "## Top stories\n"
     "5 to 7 bullets with the most important stories, one or two sentences each.\n"
     "## World\n## U.S.\n## Business and technology\n## Other\n"
-    "Under each of those, 2 to 5 bullets of one sentence each. Leave out a section if the sources have "
-    "nothing for it, and don't repeat a story that is already in Top stories. End every bullet with its "
-    "source in parentheses, for example (BBC News). No introduction and no closing remarks.\n\n"
+    "Under each of those, 2 to 5 bullets of one sentence each, leaving out a section if the sources have "
+    "nothing for it. No introduction and no closing remarks.\n\n"
     "Source material:\n\n{material}"
 )
+COMMON_CAPS = set("""a an and as at but by for from in into is it its of on or the to with after before
+    over under new more most first last this that these those he she they his her their we our you your
+    top world business technology other daily news weather monday tuesday wednesday thursday friday
+    saturday sunday january february march april may june july august september october november december
+    president minister prime former chief officials police government state city court""".split())
 _news_lock = threading.Lock()
+
+
+def weather_line(text, place=""):
+    """One line of today's weather from wttr.in's ?format=j1 data (falls back to the first line of
+    plain text, e.g. ?format=4)."""
+    try:
+        data = json.loads(text)
+        cur = data["current_condition"][0]
+        day = data["weather"][0]
+        desc = cur["weatherDesc"][0]["value"].strip().capitalize()
+        rain = max(int(h.get("chanceofrain", 0)) for h in day.get("hourly", [])) if day.get("hourly") else 0
+        snow = max(int(h.get("chanceofsnow", 0)) for h in day.get("hourly", [])) if day.get("hourly") else 0
+        if not place:
+            area = data.get("nearest_area", [{}])[0]
+            place = ", ".join(x[0]["value"] for x in (area.get("areaName"), area.get("region")) if x)
+        line = "%s: %s, %s°F now (feels like %s°F). Today: high %s°F, low %s°F" % (
+            place or "Weather", desc, cur["temp_F"], cur["FeelsLikeF"], day["maxtempF"], day["mintempF"])
+        if snow >= 20:
+            line += ", up to %d%% chance of snow" % snow
+        if rain >= 10 or not snow >= 20:
+            line += ", up to %d%% chance of rain" % rain
+        return line + ". Wind %s mph." % cur["windspeedMiles"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        first = text.strip().splitlines()[0] if text.strip() else ""
+        return ((place + ": ") if place and not first.lower().startswith(place.split(",")[0].lower()) else "") + first[:200]
 
 
 def news_sources():
@@ -809,6 +848,81 @@ def news_sources():
         if re.match(r"^https?://\S+$", url):
             out.append((url, name or host_of(url)))
     return out[:10] or DEFAULT_NEWS
+
+
+def _norm(t):
+    return re.sub(r"\s+", " ", t.lower().replace(",", "").replace("\u2019", "'"))
+
+
+def key_terms(text):
+    """Names and numbers in a line: the parts most likely to be made up."""
+    nums = {n.rstrip(".").replace(",", "") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+    names = set()
+    for w in re.findall(r"\b[A-Z][\w'\-\.]*[A-Za-z]", text):
+        w = w.strip(".'").replace("\u2019", "'")
+        if w.lower().removesuffix("'s") not in COMMON_CAPS and len(w) > 2:
+            names.add(w.lower().removesuffix("'s"))
+    return names, nums
+
+
+def check_report(report, blocks):
+    """Keep only bullets whose names and numbers appear in a source; label each with the source it
+    matches best; drop repeats and empty sections. Returns (report, stats)."""
+    texts = [(name, _norm(text)) for name, text in blocks]
+    stats = {"checked": 0, "kept": 0, "unsupported": 0, "repeats": 0, "relabeled": 0}
+    kept_words, out = [], []
+    for line in report.splitlines():
+        m = re.match(r"^(\s*(?:[-*•]|\d+[.)])\s+)(.*)$", line)
+        if not m:
+            out.append(line)
+            continue
+        stats["checked"] += 1
+        body = m.group(2).strip()
+        cited = None
+        tail = re.search(r"\s*\(([^()]{2,60})\)\s*\.?$", body)
+        if tail:
+            cited, body = tail.group(1).strip(), body[:tail.start()].rstrip()
+        names, nums = key_terms(body)
+        terms = names | nums
+        best, best_score = None, -1.0
+        for name, text in texts:
+            if terms:
+                found = sum(1 for t in names if t in text) + sum(1 for n in nums if n in text)
+                score = found / len(terms)
+                # every number has to be there; made-up figures are the worst kind of mistake
+                if nums and not all(n in text for n in nums):
+                    score = min(score, 0.5)
+            else:
+                words = [w for w in re.findall(r"[a-z]{5,}", body.lower())]
+                score = sum(1 for w in words if w in text) / len(words) if words else 0
+            if score > best_score:
+                best, best_score = name, score
+        # the wording has to come from somewhere too, not just the names (catches stretched headlines)
+        long_words = re.findall(r"[a-z]{5,}", body.lower())
+        coverage = max((sum(1 for w in long_words if w in text) / len(long_words) for _, text in texts),
+                       default=0) if long_words else 1
+        if best is None or coverage < (0.4 if terms else 0.5) or (terms and best_score < 0.75):
+            stats["unsupported"] += 1
+            continue
+        words = set(re.findall(r"[a-z]{4,}", body.lower()))
+        if any(len(words & k) / max(1, len(words | k)) > 0.45 for k in kept_words):
+            stats["repeats"] += 1
+            continue
+        kept_words.append(words)
+        if not cited or cited.lower() != best.lower():
+            stats["relabeled"] += 1
+        out.append("%s%s (%s)" % (m.group(1), body.rstrip(" ."), best))
+        stats["kept"] += 1
+    # drop section headings left with nothing under them
+    final = []
+    for i, line in enumerate(out):
+        if re.match(r"^##\s", line):
+            rest = out[i + 1:]
+            nxt = next((l for l in rest if l.strip()), "")
+            if not nxt or re.match(r"^#{1,6}\s", nxt):
+                continue
+        final.append(line)
+    return "\n".join(final).strip(), stats
 
 
 def news_pdf(report, model_name, sources):
@@ -916,28 +1030,30 @@ def run_news(do_print, copies, duplex):
     room = int(ctx * 3.5) - 7000 - len(NEWS_PROMPT)            # leave ~2,000 tokens for the report
     each = max(1500, room // max(1, len(sources)))
 
-    material, used, weather = [], [], ""
+    material, used, blocks, weather = [], [], [], ""
     for url, name in sources:
         yield event({"type": "status", "text": "Reading " + name})
+        is_weather = name.lower().startswith("weather")
         try:
-            _, _, text = fetch_page(url, each)
+            _, _, text = fetch_page(url, 400000 if is_weather else each)
         except FetchError as e:
             yield event({"type": "status", "text": "Skipped %s: %s" % (name, e)})
             continue
-        if name.lower().startswith("weather"):
-            weather = text.strip().splitlines()[0][:200]
+        if is_weather:
+            place = name.partition(":")[2].strip()
+            weather = weather_line(text, place)
             continue
         material.append("[Source: %s]\n%s\n[End of %s]" % (name, text, name))
         used.append((url, name))
+        blocks.append((name, text))
     if len(used) < 2:
         yield event({"type": "error", "text": "Couldn't read enough news sources (%d of %d), so no report was made."
                      % (len(used), len(sources))})
         return
 
     today = date.today().strftime("%A, %B %d, %Y")
-    prompt = NEWS_PROMPT.format(today=today, material="\n\n".join(material),
-                                weather=("Then one line: **Weather:** %s\n" % weather) if weather else "")
-    opts = {"model": model, "num_ctx": ctx, "thinking": caps["thinking"], "think": False}
+    prompt = NEWS_PROMPT.format(today=today, material="\n\n".join(material), weather="")
+    opts = {"model": model, "num_ctx": ctx, "thinking": caps["thinking"], "think": False, "temperature": 0.2}
     yield event({"type": "status", "text": "Writing the report with %s" % model})
     report = ""
     for chunk in ollama_stream([{"role": "system", "content": "You write accurate, neutral news briefings."},
@@ -949,6 +1065,19 @@ def run_news(do_print, copies, duplex):
     report = report.strip()
     if len(report) < 200:
         yield event({"type": "error", "text": "The report came out empty, so nothing was printed."})
+        return
+    yield event({"type": "status", "text": "Checking every line against the sources"})
+    report, stats = check_report(report, blocks)
+    if weather:                                   # added by code, so the numbers can't get garbled
+        lines = report.splitlines()
+        at = 1 if lines and lines[0].startswith("# ") else 0
+        report = "\n".join(lines[:at] + ["**Weather:** " + weather] + lines[at:])
+    yield event({"type": "replace", "text": report})
+    yield event({"type": "status", "text": "Checked %d lines: removed %d not found in the sources and %d repeats; "
+                 "corrected %d source labels." % (stats["checked"], stats["unsupported"], stats["repeats"],
+                                                  stats["relabeled"])})
+    if stats["kept"] < 3:
+        yield event({"type": "error", "text": "Too few lines held up against the sources, so nothing was printed."})
         return
     yield event({"type": "sources", "items": [{"title": n, "url": u} for u, n in used]})
 

@@ -7,10 +7,11 @@
 
 https://en.wikipedia.org/wiki/Portal:Current_events | Wikipedia Current Events
 https://feeds.bbci.co.uk/news/rss.xml | BBC News
-https://www.theguardian.com/world/rss | The Guardian
+# https://www.theguardian.com/world/rss | The Guardian      (blocked chatapp with error 403 on 2026-12-10)
 https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml | New York Times
 https://lite.cnn.com/ | CNN
 https://news.ycombinator.com/ | Hacker News (tech)
 
-# Local weather at the top of the report: remove the # and put your town or ZIP code in place of Boston
-# https://wttr.in/Boston?format=4&u | Weather
+# Weather line at the top of the report (today's high/low and chance of rain), written by code, not the model.
+# The name must start with "Weather"; the part after the colon is how the place is shown.
+https://wttr.in/22046?format=j1 | Weather: Falls Church, VA
