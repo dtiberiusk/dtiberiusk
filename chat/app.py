@@ -181,7 +181,8 @@ def fetch_page(url, limit):
 
     text = body.decode(r.encoding or "utf-8", errors="replace")
     title = urlparse(url).hostname
-    if "html" in ctype or "xml" in ctype or text.lstrip()[:1] == "<":
+    is_page = "html" in ctype or "xml" in ctype or text.lstrip()[:1] == "<"
+    if is_page:
         soup = BeautifulSoup(text, "html.parser")
         if soup.title and soup.title.string:
             title = soup.title.string.strip()[:150]
@@ -193,7 +194,7 @@ def fetch_page(url, limit):
     lines = [re.sub(r"[ \t ]+", " ", ln).strip() for ln in text.splitlines()]
     text = "\n".join(ln for ln in lines if ln)
     text = re.sub(r"\n{3,}", "\n\n", text)
-    if len(text) < 200:
+    if len(text) < (200 if "html" in ctype else 3):
         raise FetchError("That page had almost no readable text (it may need JavaScript or a login).")
     if len(text) > limit:
         text = text[:limit] + "\n[... page cut off here to fit ...]"
@@ -265,6 +266,33 @@ def installed_models(fresh=False):
     return out
 
 
+# ---------------------------------------------------------------- trusted sites (chat/sites.txt)
+
+SITES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sites.txt")
+_sites = {"mtime": None, "lines": []}
+
+
+def trusted_sites():
+    """Lines of chat/sites.txt as "address | what it's good for", re-read whenever the file changes."""
+    try:
+        mtime = os.path.getmtime(SITES_FILE)
+    except OSError:
+        return []
+    if mtime != _sites["mtime"]:
+        lines = []
+        with open(SITES_FILE, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                url, _, what = line.partition("|")
+                url, what = url.strip(), what.strip()
+                if re.match(r"^https?://\S+$", url):
+                    lines.append("- %s  (%s)" % (url, what) if what else "- " + url)
+        _sites.update(mtime=mtime, lines=lines[:40])
+    return _sites["lines"]
+
+
 # ---------------------------------------------------------------- building what the model sees
 
 URL_IN_TEXT = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+", re.I)
@@ -281,8 +309,12 @@ WEB_ON = ("You DO have internet access through your tools: call web_search for n
           "prices, weather, sports, new releases, or anything that may have changed recently, and "
           "fetch_page to read a page. Never tell the user you can't access the internet; search instead. "
           "If search results are already included in the conversation, answer from them. ")
-WEB_PAGES = ("You can read a web page with fetch_page when given a link, but web search is not set up, "
-             "so for current events say you can't look them up. ")
+WEB_PAGES = ("You can read any web page with fetch_page. General web search is not set up. ")
+NO_SITES = "For current events you can't find a page for, say you can't look them up. "
+SITES = ("Good websites for new information are listed below. Open them with fetch_page; where an address "
+         "has {query}, replace it with your search words joined by + (for example Harbor+painting). For news, "
+         "weather, recent events, or facts you aren't sure of, read one of these sites instead of saying you "
+         "can't look it up or guessing:\n%s\n")
 WEB_NONE = "You can't use the internet, but pages and files the user shares are included in their message. "
 VISION_ON = ("You CAN see pictures: when the user attaches photos or screenshots, the images themselves are "
              "part of their message. Look at them and describe or answer about what you see. Never say you can't "
@@ -301,7 +333,8 @@ def tools():
         "function": {
             "name": "fetch_page",
             "description": "Download a web page and return its text. Use when the user mentions a "
-                           "specific page or site, or to read a search result in full.",
+                           "specific page or site, to read a search result in full, or to open one of the "
+                           "good websites listed in your instructions.",
             "parameters": {"type": "object",
                            "properties": {"url": {"type": "string", "description": "Full web address"}},
                            "required": ["url"]},
@@ -342,7 +375,12 @@ def format_results(query, results):
 
 
 def to_model_messages(history, opts):
-    web = (WEB_ON if SEARCH_KEY else WEB_PAGES) if opts["tools"] else WEB_NONE
+    if opts["tools"]:
+        sites = trusted_sites()
+        web = (WEB_ON if SEARCH_KEY else WEB_PAGES) + (SITES % "\n".join(sites) if sites else
+                                                        ("" if SEARCH_KEY else NO_SITES))
+    else:
+        web = WEB_NONE
     system = SYSTEM.format(today=date.today().strftime("%A, %B %d, %Y"),
                            web=web + (VISION_ON if opts["vision"] else VISION_OFF))
     if opts["instructions"]:

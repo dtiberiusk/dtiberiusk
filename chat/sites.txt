@@ -1,0 +1,33 @@
+# Websites the chat model may read to get new information.
+#
+# One site per line:   address | what it's good for
+# Put {query} where search words go; the model fills it in (words joined with +).
+# Lines starting with # are ignored. Changes apply on the next message, no restart.
+# Plain-text and simple pages work best; sites that need JavaScript or a login won't.
+# All of these passed a test from the home network on 2026-12-10.
+# Removed after testing: text.npr.org, dictionaryapi.dev, Art Institute API (403 blocked),
+# stooq (404), Google News RSS (429 rate limited), Open Library (needs JavaScript).
+
+# --- Look things up ---
+https://en.wikipedia.org/wiki/Special:Search?search={query} | Look up any person, place, thing, event or topic (encyclopedia)
+https://simple.wikipedia.org/wiki/Special:Search?search={query} | Simpler, shorter encyclopedia articles
+https://en.wiktionary.org/wiki/Special:Search?search={query} | Word meanings, origins and translations
+https://en.wikivoyage.org/wiki/Special:Search?search={query} | Travel guide for a city or region
+https://www.gutenberg.org/ebooks/search/?query={query} | Find free public-domain books
+https://nominatim.openstreetmap.org/search?q={query}&format=json&limit=3 | Find where a place or address is (OpenStreetMap)
+
+# --- News ---
+https://en.wikipedia.org/wiki/Portal:Current_events | Summary of recent world news, day by day
+https://lite.cnn.com/ | Today's news headlines (text-only CNN)
+https://feeds.bbci.co.uk/news/rss.xml | Latest BBC world news headlines with short summaries
+https://www.theguardian.com/world/rss | Latest world news with summaries (The Guardian)
+https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml | Top New York Times headlines with summaries
+https://news.ycombinator.com/ | Technology and programming news
+
+# --- Weather ---
+https://wttr.in/{query}?format=4&u | Current weather for a place, e.g. {query} = Boston or 02139
+https://wttr.in/{query}?2&T&u | Weather forecast for today and the next two days for a place
+https://forecast.weather.gov/zipcity.php?inputstring={query} | Detailed US forecast from the National Weather Service, {query} = ZIP code or City,ST
+
+# --- Money ---
+https://open.er-api.com/v6/latest/{query} | Currency exchange rates, {query} = a currency code like USD or EUR
