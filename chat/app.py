@@ -19,6 +19,8 @@ MediaCenter. The browser never reaches Ollama itself.
                                                   stores it on your message and sends it back, so
                                                   follow-up questions can still see it
         {"type": "sources", "items": [{"title", "url"}]}
+        {"type": "memory", "used", "limit", "source", "dropped_messages", "dropped_pages",
+         "dropped_pictures"}               how full the model's memory is after this answer
         {"type": "error", "text": "..."}
         {"type": "done"}
 
@@ -591,13 +593,25 @@ def run_chat(history, opts):
         except FetchError as e:
             yield event({"type": "status", "text": str(e)})
 
+    before = history
     history = fit(history, opts)
+    count = lambda hist, key: sum(len(m.get(key) or []) for m in hist)
+    kept = len(history)
+    dropped = {
+        "messages": len(before) - kept,
+        # pages/pictures dropped from the messages that were kept (older pages go before older messages)
+        "pages": count(before[-kept:], "pages") - count(history, "pages"),
+        "pictures": count(before[-kept:], "images") - count(history, "images"),
+    }
     messages = to_model_messages(history, opts)
+    usage = {}
 
     for round_no in range(MAX_ROUNDS + 1):
         use_tools = opts["tools"] and round_no < MAX_ROUNDS
         calls, text = [], ""
         for chunk in ollama_stream(messages, opts, use_tools):
+            if chunk.get("done"):
+                usage = {"prompt": chunk.get("prompt_eval_count"), "answer": chunk.get("eval_count")}
             msg = chunk.get("message") or {}
             if msg.get("thinking"):
                 yield event({"type": "thinking", "text": msg["thinking"]})
@@ -646,6 +660,19 @@ def run_chat(history, opts):
 
     if sources:
         yield event({"type": "sources", "items": sources[:8]})
+
+    # How full the model's memory is after this answer: what gets sent again next time
+    # (the conversation, its pages, files and pictures, plus this answer; not the thinking).
+    estimate = int(size(messages) / 3.5)
+    prompt = usage.get("prompt")
+    if not isinstance(prompt, int) or prompt < estimate * 0.6:
+        prompt, source = estimate, "estimate"           # Ollama may count only the uncached part
+    else:
+        source = "ollama"
+    used = prompt + int(len(text) / 3.5)
+    yield event({"type": "memory", "used": used, "limit": opts["num_ctx"], "source": source,
+                 "dropped_messages": dropped["messages"], "dropped_pages": dropped["pages"],
+                 "dropped_pictures": dropped["pictures"]})
 
 
 @app.errorhandler(413)

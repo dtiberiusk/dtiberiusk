@@ -81,6 +81,21 @@
     .sources span { opacity: 0.75; }
     .sources a { color: #1a2a5e; font-weight: 600; }
 
+    .meter { font-size: 0.75rem; display: flex; align-items: center; gap: 0.4rem; cursor: help; }
+    .meter[hidden] { display: none; }
+    .meter .bar { width: 4.5rem; height: 0.45rem; border: 1px solid #1a2a5e; background: #f7f4e8; display: block; }
+    .meter .bar i { display: block; height: 100%; width: 0; background: #1a2a5e; transition: width 0.4s ease; }
+    .meter.warn .bar i { background: #b07a1a; }
+    .meter.full .bar i { background: #8a2b1e; }
+    .meter.full { color: #8a2b1e; }
+    .notes .mem { opacity: 1; color: #7a5a12; }
+    .code { position: relative; }
+    .code .copy {
+      position: absolute; top: 0.3rem; right: 0.3rem; font: inherit; font-size: 0.7rem; font-weight: 600;
+      color: #1a2a5e; background: #EDE8D0; border: 0; padding: 0.15rem 0.5rem; cursor: pointer; opacity: 0.85;
+    }
+    .code .copy:hover { opacity: 1; }
+    .msg.bot .code pre { padding-right: 4.2rem; }
     .actions { display: flex; gap: 0.9rem; margin-top: 0.45rem; }
     .actions button { font: inherit; font-size: 0.75rem; font-weight: 600; color: #1a2a5e; background: none; border: 0; padding: 0; cursor: pointer; opacity: 0.6; }
     .actions button:hover { opacity: 1; text-decoration: underline; }
@@ -180,6 +195,7 @@
     <h1>Chat</h1>
     <span class="state" id="state"><span class="dot"></span><span id="stateText">Checking MediaCenter…</span></span>
     <span class="spacer"></span>
+    <span class="meter" id="meter" hidden><span class="bar"><i id="meterFill"></i></span><span id="meterText"></span></span>
     <button class="link" id="openSettings" type="button">Settings</button>
     <button class="link" id="newChat" type="button">New chat</button>
     <a class="link" href="../index.html">Home</a>
@@ -516,7 +532,11 @@
       const out = [];
       const parts = src.split(/```[^\n]*\n?/);
       parts.forEach((part, n) => {
-        if (n % 2) { out.push('<pre><code>' + esc(part.replace(/\n$/, '')) + '</code></pre>'); return; }
+        if (n % 2) {
+          out.push('<div class="code"><button type="button" class="copy">Copy</button><pre><code>' +
+                   esc(part.replace(/\n$/, '')) + '</code></pre></div>');
+          return;
+        }
         let list = null, para = [];
         const flush = () => {
           if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; }
@@ -592,9 +612,64 @@
       bot.notes.appendChild(d);
     }
 
+    // ---------- Memory meter ----------
+    const meter = $('meter'), meterFill = $('meterFill'), meterText = $('meterText');
+    let lastDropped = { messages: 0, pages: 0, pictures: 0 };
+    function resetMemory() {
+      meter.hidden = true;
+      lastDropped = { messages: 0, pages: 0, pictures: 0 };
+    }
+    function showMemory(ev, bot) {
+      const full = ev.dropped_messages > 0;        // older messages are already being forgotten
+      const pct = full ? 100 : Math.min(100, Math.round(100 * ev.used / ev.limit));
+      meter.hidden = false;
+      meter.className = 'meter' + (full || pct >= 95 ? ' full' : pct >= 75 ? ' warn' : '');
+      meterFill.style.width = pct + '%';
+      meterText.textContent = full ? 'Memory full' : pct + '% memory';
+      meter.title =
+        (full ? 'Full: the oldest messages are being forgotten to make room for new ones.\n'
+              : (ev.source === 'ollama' ? 'About ' : 'Roughly ') + ev.used.toLocaleString() + ' of ' +
+                ev.limit.toLocaleString() + ' tokens used by this conversation, counting pages, files and pictures.\n' +
+                'When it fills up, the oldest parts are forgotten first.\n') +
+        'Start a New chat, or pick a bigger memory size in Settings, to make room.';
+      // Say it once, the first time messages, pages or pictures start being dropped
+      const more = [];
+      if (ev.dropped_messages && !lastDropped.messages) more.push('the oldest messages');
+      if (ev.dropped_pages && !lastDropped.pages) more.push('older pages or files');
+      if (ev.dropped_pictures && !lastDropped.pictures) more.push('older pictures');
+      if (more.length) {
+        const d = document.createElement('div');
+        d.className = 'mem';
+        d.textContent = 'Memory full: forgetting ' + more.join(' and ') +
+                        ' to make room. Start a New chat or pick a bigger memory size in Settings to keep more.';
+        bot.notes.appendChild(d);
+      }
+      lastDropped = { messages: ev.dropped_messages, pages: ev.dropped_pages, pictures: ev.dropped_pictures };
+    }
+
+    // ---------- Copy buttons on code blocks ----------
+    log.addEventListener('click', async e => {
+      const btn = e.target.closest('.code .copy');
+      if (!btn) return;
+      const text = btn.parentElement.querySelector('code').textContent;
+      let ok = false;
+      try { await navigator.clipboard.writeText(text); ok = true; }
+      catch (err) {                                   // older browsers / no clipboard permission
+        const t = document.createElement('textarea');
+        t.value = text; t.style.position = 'absolute'; t.style.left = '-9999px';
+        document.body.appendChild(t); t.select();
+        try { ok = document.execCommand('copy'); } catch (err2) {}
+        t.remove();
+      }
+      btn.textContent = ok ? 'Copied' : 'Press Ctrl+C';
+      if (!ok) { const r = document.createRange(); r.selectNodeContents(btn.parentElement.querySelector('code'));
+                 const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    });
+
     // ---------- Streaming a reply ----------
     // Sends a request to the chat service and draws the reply into `bot`. Returns {answer, failed}.
-    async function streamReply(body, bot, onPage) {
+    async function streamReply(body, bot, onPage, onMemory) {
       let answer = '', thought = '', started = Date.now(), failed = false, drawPending = false, finished = false;
       const draw = (final) => {
         bot.body.innerHTML = markdown(answer) + (final ? '' : '<span class="cursor"></span>');
@@ -662,6 +737,7 @@
               });
               bot.div.appendChild(s);
             }
+            else if (ev.type === 'memory' && onMemory) onMemory(ev);
             else if (ev.type === 'error') { failed = true; note(bot, ev.text, true); }
           }
         }
@@ -704,7 +780,8 @@
       addUser(text, sent);
       const bot = addBot(m ? m.name : '');
       const { answer, failed } = await streamReply(requestBody(convo), bot, ev =>
-        userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind }));
+        userMsg.pages.push({ url: ev.url, title: ev.title, text: ev.text, kind: ev.kind }),
+        ev => { if (convo === messages) showMemory(ev, bot); });
 
       if (answer.trim()) {
         convo.push({ role: 'assistant', content: answer });
@@ -965,6 +1042,7 @@
       renderChips();
       log.querySelectorAll('.msg').forEach(m => m.remove());
       empty.hidden = false;
+      resetMemory();
       input.focus();
     });
 
