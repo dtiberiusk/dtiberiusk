@@ -284,6 +284,10 @@ WEB_ON = ("You DO have internet access through your tools: call web_search for n
 WEB_PAGES = ("You can read a web page with fetch_page when given a link, but web search is not set up, "
              "so for current events say you can't look them up. ")
 WEB_NONE = "You can't use the internet, but pages and files the user shares are included in their message. "
+VISION_ON = ("You CAN see pictures: when the user attaches photos or screenshots, the images themselves are "
+             "part of their message. Look at them and describe or answer about what you see. Never say you can't "
+             "view images, even if you said so earlier in this conversation. ")
+VISION_OFF = "This model can't see pictures; if the user mentions one, ask them to describe it. "
 USER_RULES = "\n\nThe user's own instructions for how to answer (follow them):\n%s"
 
 CURRENT = re.compile(r"\b(today|tonight|yesterday|this (week|month|year)|right now|currently|latest|"
@@ -339,7 +343,8 @@ def format_results(query, results):
 
 def to_model_messages(history, opts):
     web = (WEB_ON if SEARCH_KEY else WEB_PAGES) if opts["tools"] else WEB_NONE
-    system = SYSTEM.format(today=date.today().strftime("%A, %B %d, %Y"), web=web)
+    system = SYSTEM.format(today=date.today().strftime("%A, %B %d, %Y"),
+                           web=web + (VISION_ON if opts["vision"] else VISION_OFF))
     if opts["instructions"]:
         system += USER_RULES % opts["instructions"]
     out = [{"role": "system", "content": system}]
@@ -428,7 +433,8 @@ def clean_history(raw, opts):
     if last["role"] != "user" or not (last["content"].strip() or last.get("images") or last.get("pages")):
         raise ValueError("The last message has to be yours.")
     if not last["content"].strip():
-        last["content"] = "Please look at what I attached."
+        last["content"] = ("What's in this picture?" if last.get("images") and not last.get("pages")
+                           else "Please look at what I attached.")
     return out
 
 
@@ -506,6 +512,10 @@ def run_chat(history, opts):
         yield event({"type": "error", "text": "%s can't see pictures. Pick a model that can in Settings."
                      % opts["model"]})
         return
+
+    if last.get("images"):
+        n = len(last["images"])
+        yield event({"type": "status", "text": "Looking at %d picture%s" % (n, "" if n == 1 else "s")})
 
     # Shortcut: links in your message are read right away, before the model sees it
     known = {p["url"] for p in last.get("pages", [])}
