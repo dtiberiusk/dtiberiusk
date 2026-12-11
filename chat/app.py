@@ -463,33 +463,49 @@ def remember_page(url, text):
     PAGE_CACHE[url] = (now, text)
 
 
+def _stems(text):
+    """Rough word stems, so "draws" matches "draw" and "winning" matches "win"."""
+    out = set()
+    for w in re.findall(r"[a-z0-9]{3,}", text.lower()):
+        for end in ("ings", "ing", "ies", "es", "ed", "s"):
+            if w.endswith(end) and len(w) - len(end) >= 3:
+                w = w[:-len(end)]
+                break
+        out.add(w)
+    return out
+
+
+FOCUS_SKIP = _stems("what when where which who whom whose why how about tell does did with that this have "
+                    "there were was the and for are you can from please")
+
+
 def focus(text, question, budget):
-    """Shorten a long page to what's relevant: the opening, then the paragraphs that share the most
-    words with the question, kept in page order. Pages the model opens itself are trimmed this way,
-    which keeps answers fast and leaves memory for the conversation."""
+    """Shorten a long page to what's relevant: the opening, short heading-like lines that match the
+    question (cheap, and often a page's whole table of results), then the paragraphs that share the
+    most words with the question, kept in page order. Pages the model opens itself are trimmed this
+    way, which keeps answers fast and leaves memory for the conversation."""
     if len(text) <= budget:
         return text
-    words = set(re.findall(r"[a-z0-9]{4,}", question.lower())) - {"what", "when", "where", "which", "about",
-                                                                   "tell", "does", "with", "that", "this", "have"}
+    words = _stems(question) - FOCUS_SKIP
     paras = [p for p in text.split("\n") if p.strip()]
-    head, used, n = [], 0, 0
-    while n < len(paras) and used < budget * 0.3:          # the opening usually has the summary
-        head.append(n)
+    stems = [_stems(p) for p in paras]
+    keep, used, n = set(), 0, 0
+    while n < len(paras) and used < budget * 0.25:          # the opening usually has the summary
+        keep.add(n)
         used += len(paras[n]) + 1
         n += 1
-    scored = sorted(range(n, len(paras)), key=lambda i: -len(words & set(re.findall(r"[a-z0-9]{4,}",
-                                                                                      paras[i].lower()))))
-    keep = set(head)
+    for i in range(n, len(paras)):                           # matching headings and table rows
+        if len(paras[i]) <= 90 and words & stems[i] and used + len(paras[i]) < budget * 0.45:
+            keep.add(i)
+            used += len(paras[i]) + 1
+    scored = sorted((i for i in range(n, len(paras)) if i not in keep), key=lambda i: -len(words & stems[i]))
     for i in scored:
+        if not words & stems[i]:
+            break
         if used + len(paras[i]) + 1 > budget:
             continue
-        if not words & set(re.findall(r"[a-z0-9]{4,}", paras[i].lower())):
-            break
         keep.add(i)
         used += len(paras[i]) + 1
-        if i + 1 < len(paras) and used + len(paras[i + 1]) < budget and len(paras[i]) < 80:
-            keep.add(i + 1)                                  # a short line is often a heading: keep what follows
-            used += len(paras[i + 1]) + 1
     out, last = [], -1
     for i in sorted(keep):
         if last >= 0 and i != last + 1:
