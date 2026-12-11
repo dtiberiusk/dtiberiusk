@@ -226,14 +226,14 @@ def html_text(node):
     for cell in node.find_all(["td", "th"]):
         cell.append(" | ")
     for tag in node.find_all(BLOCK_TAGS):
-        tag.insert_before("\n")
+        tag.insert_before("\n## " if tag.name in ("h1", "h2", "h3", "h4", "h5", "h6") else "\n")
         tag.append("\n")
     text = node.get_text("")
     text = text.replace("1\u20442", "\u00bd").replace("\u00a0", " ")    # Wikipedia's 7 1/2 -> 7½
     lines = []
     for ln in text.splitlines():
         ln = re.sub(r"\s+", " ", ln).strip().rstrip("|").strip()
-        if ln:
+        if ln and ln != "##":
             lines.append(ln)
     return "\n".join(lines)
 
@@ -476,7 +476,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r7"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-11 r8"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -523,22 +523,36 @@ def focus(text, question, budget):
     paras = [p for p in text.split("\n") if p.strip()]
     stems = [_stems(p) for p in paras]
     keep, used, n = set(), 0, 0
+
+    def take(i):
+        nonlocal used
+        keep.add(i)
+        used += len(paras[i]) + 1
+
     while n < len(paras) and used < budget * 0.25:          # the opening usually has the summary
-        keep.add(n)
-        used += len(paras[n]) + 1
+        take(n)
         n += 1
-    for i in range(n, len(paras)):                           # matching headings and table rows
-        if len(paras[i]) <= 90 and words & stems[i] and used + len(paras[i]) < budget * 0.45:
-            keep.add(i)
-            used += len(paras[i]) + 1
+    is_head = [p.startswith("## ") for p in paras]
+    # headings that match the question (often a page's whole list of results), best matches first
+    for i in sorted((i for i in range(n, len(paras)) if is_head[i] and words & stems[i]),
+                    key=lambda i: -len(words & stems[i])):
+        if used + len(paras[i]) < budget * 0.45:
+            take(i)
+    for i in range(n, len(paras)):                           # other short matching lines (table rows)
+        if i not in keep and len(paras[i]) <= 90 and words & stems[i] and used + len(paras[i]) < budget * 0.45:
+            take(i)
     scored = sorted((i for i in range(n, len(paras)) if i not in keep), key=lambda i: -len(words & stems[i]))
     for i in scored:
         if not words & stems[i]:
             break
         if used + len(paras[i]) + 1 > budget:
             continue
-        keep.add(i)
-        used += len(paras[i]) + 1
+        take(i)
+        h = i - 1                                            # and the heading it sits under
+        while h >= 0 and not is_head[h]:
+            h -= 1
+        if h >= 0 and h not in keep and used + len(paras[h]) < budget:
+            take(h)
     out, last = [], -1
     for i in sorted(keep):
         if last >= 0 and i != last + 1:
