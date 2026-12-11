@@ -143,7 +143,7 @@ class FetchError(Exception):
     pass
 
 
-def fetch_page(url, limit, photos=None):
+def fetch_page(url, limit, photos=None, headers=None):
     """Download a public web page and return (final_url, title, plain_text)."""
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
@@ -155,7 +155,7 @@ def fetch_page(url, limit, photos=None):
             if parts.scheme not in ("http", "https") or not parts.hostname:
                 raise FetchError("That isn't a web address.")
             try:
-                r = web.get(url, timeout=(5, 10), stream=True, allow_redirects=False)
+                r = web.get(url, timeout=(5, 10), stream=True, allow_redirects=False, headers=headers)
             except PermissionError:
                 raise FetchError("That address is on the home network, so it's off limits.")
             except requests.RequestException as e:
@@ -923,48 +923,56 @@ def weather_details(text):
         return None
 
 
-def brief_headlines(blocks, stories, limit=40):
-    """Exact headlines from the feeds and headline pages (not Wikipedia) that the report didn't use,
-    for the "In brief" list. Copied word for word by code, so nothing can be made up."""
-    used = [set(re.findall(r"[a-z]{4,}", (h + " " + t).lower())) for h, t, _ in stories]
-    per_source = []
-    for name, text in blocks:
-        if "wikipedia" in name.lower():
-            continue
-        found = []
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("- "):
-                head = line[2:].split(": ")[0].strip()
-                full = line[2:]
-            elif not re.search(r"[.!?]$", line) or len(line.split()) <= 14:
-                head = line
-            else:
-                continue
-            if not line.startswith("- "):
-                full = head
-            words = head.split()
-            if not (4 <= len(words) <= 20) or head.endswith(":") or "[" in head:
-                continue
-            w = set(re.findall(r"[a-z]{4,}", head.lower()))
-            wf = set(re.findall(r"[a-z]{4,}", full.lower()))
-            # skip it if a story already covers it (judged on the headline and its summary)
-            if not w or any(len(w & u) / len(w) >= 0.4 or len(wf & u) / max(3, min(len(wf), len(u))) >= 0.6
-                            for u in used):
-                continue
-            used.append(w)
-            found.append(head)
-            if len(found) >= 10:
-                break
-        if found:
-            per_source.append((name, found))
+JOKE_URL = "https://icanhazdadjoke.com/"                  # family-friendly dad jokes, plain text
+ON_THIS_DAY_URLS = ("https://en.wikipedia.org/api/rest_v1/feed/onthisday/selected/%02d/%02d",
+                    "https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/%02d/%02d")
+ON_THIS_DAY_PAGE = "https://en.wikipedia.org/wiki/Wikipedia:Selected_anniversaries/%s"
+
+
+def joke_of_the_day():
+    """One clean dad joke, copied as is. Empty if the site doesn't answer."""
+    try:
+        _, _, text = fetch_page(JOKE_URL, 600, headers={"Accept": "text/plain"})
+    except FetchError:
+        return ""
+    text = text.strip()
+    return text if 10 <= len(text) <= 400 and "<" not in text else ""
+
+
+def on_this_day(limit=25):
+    """Events from history on today's date, from Wikipedia's "On this day", newest first:
+    [(year, text)], copied word for word. Tries Wikipedia's feed, then its Selected anniversaries page."""
+    today = date.today()
     out = []
-    while per_source and len(out) < limit:          # take turns so one source doesn't crowd the rest
-        for name, found in list(per_source):
-            out.append((name, found.pop(0)))
-            if not found:
-                per_source.remove((name, found))
-    return out[:limit]
+    for url in ON_THIS_DAY_URLS:
+        try:
+            _, _, text = fetch_page(url % (today.month, today.day), 300000)
+            items = json.loads(text).get("selected", [])
+        except (FetchError, ValueError, AttributeError):
+            continue
+        for it in items:
+            t = re.sub(r"\s+", " ", str(it.get("text", ""))).strip()
+            if it.get("year") and 20 <= len(t) <= 300:
+                out.append((int(it["year"]), t))
+        if out:
+            break
+    if not out:
+        try:
+            _, _, text = fetch_page(ON_THIS_DAY_PAGE % today.strftime("%B_%d").replace("_0", "_"), 300000)
+            flat = re.sub(r"\s+", " ", text)
+            for m in re.finditer(r"(?:^| )(\d{3,4}) [–-] (.+?)(?= \d{3,4} [–-] | Born:| Died:| More anniversaries| Archive|$)", flat):
+                t = m.group(2).strip()
+                t = re.sub(r"\s*\(pictured\)", "", t)
+                if 20 <= len(t) <= 300:
+                    out.append((int(m.group(1)), t))
+        except FetchError:
+            pass
+    seen, clean = set(), []
+    for year, t in sorted(out, key=lambda x: -x[0]):
+        if (year, t[:40]) not in seen:
+            seen.add((year, t[:40]))
+            clean.append((year, t if t.endswith((".", "!", "?")) else t + "."))
+    return clean[:limit]
 
 
 def news_sources():
@@ -1104,8 +1112,8 @@ def parse_report(report):
 def news_pdf(report, model_name, sources, extras=None):
     """Lay the report out like a newspaper front page (Letter, three columns). Returns
     (bytes, filename, mimetype); plain text if reportlab isn't installed.
-    extras (all optional): {"weather": weather_details(), "brief": [(source, headline)],
-    "photos": {story text: (jpeg bytes, credit)}}. The "In brief" list is cut to what fits
+    extras (all optional): {"weather": weather_details(), "history": [(year, text)], "joke": "...",
+    "photos": {story text: (jpeg bytes, credit)}}. The "On this day" list is cut to what fits
     without starting another page."""
     extras = extras or {}
     try:
@@ -1138,6 +1146,9 @@ def news_pdf(report, model_name, sources, extras=None):
             for key, f in zip(("r", "b", "i", "bi"), files):
                 pdfmetrics.registerFont(TTFont("News-" + key, folder + f))
             fonts = {k: "News-" + k for k in fonts}
+            from reportlab.lib.fonts import addMapping       # so <b> and <i> inside text work
+            for bold, italic, key in ((0, 0, "r"), (1, 0, "b"), (0, 1, "i"), (1, 1, "bi")):
+                addMapping("News-r", bold, italic, "News-" + key)
             break
         except Exception:
             continue
@@ -1160,9 +1171,8 @@ def news_pdf(report, model_name, sources, extras=None):
         "text": st("text", fontSize=9.5, leading=12, alignment=TA_LEFT),
         "src": st("src", fontName=fonts["i"], fontSize=7.5, leading=9.5, textColor=grey, spaceAfter=7),
         "foot": st("foot", fontName=fonts["i"], fontSize=7, leading=9, textColor=grey),
-        "brief": st("brief", fontSize=8.8, leading=10.8, leftIndent=7, firstLineIndent=-7, spaceAfter=2.5),
-        "briefsrc": st("briefsrc", fontName=fonts["b"], fontSize=8, leading=10, textColor=grey, spaceBefore=3,
-                       spaceAfter=1.5),
+        "hist": st("hist", fontSize=9, leading=11.2, spaceAfter=4),
+        "joke": st("joke", fontName=fonts["i"], fontSize=10.5, leading=13.5, alignment=TA_CENTER),
         "caption": st("caption", fontName=fonts["i"], fontSize=7, leading=8.5, textColor=grey, spaceBefore=1.5,
                       spaceAfter=3),
         "wxsmall": st("wxsmall", fontSize=8.8, leading=11),
@@ -1299,7 +1309,7 @@ def news_pdf(report, model_name, sources, extras=None):
             d.add(String(x, y + 4, "%d°" % t, fontName=fonts["b"], fontSize=7, fillColor=ink, textAnchor="middle"))
         return d
 
-    def build(n_brief):
+    def build(n_extra):
         body = copy.deepcopy(head_story)              # flowables change while laid out; use fresh ones
         for name, items in sections:
             label = "More top stories" if name.lower() == "top stories" else name
@@ -1323,21 +1333,28 @@ def news_pdf(report, model_name, sources, extras=None):
             block.append(Spacer(1, 7))
             body.append(KeepTogether(block))
 
-        groups = {}
-        for src, line in extras.get("brief", [])[:n_brief]:     # grouped by source, in source order
-            groups.setdefault(src, []).append(line)
-        heading = section_heading("In brief")
-        for src, lines in groups.items():
-            for j, line in enumerate(lines):
-                piece = ([Paragraph(esc(src), S["briefsrc"])] if j == 0 else [])
-                piece.append(Paragraph("•&nbsp;" + esc(line), S["brief"]))
-                body.append(KeepTogether(heading + piece))
-                heading = []
+        history = extras.get("history", [])[:n_extra]
+        heading = section_heading("On this day")
+        for year, text in history:
+            body.append(KeepTogether(heading + [Paragraph("<b>%d</b> &nbsp;%s" % (year, esc(text)), S["hist"])]))
+            heading = []
+        if history:
+            body.append(Spacer(1, 4))
+
+        joke = extras.get("joke", "")
+        if joke:
+            lines = [ln.strip() for ln in joke.splitlines() if ln.strip()]
+            box = Table([[[Paragraph(spaced_caps("Joke of the day"), S["wxlabel"]), Spacer(1, 4)]
+                          + [Paragraph(esc(ln), S["joke"]) for ln in lines]]], colWidths=[col_w])
+            box.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, ink), ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                                     ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6),
+                                     ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
+            body += [box, Spacer(1, 8)]
 
         body += [CondPageBreak(0.6 * inch), HRFlowable(width="100%", thickness=0.4, color=grey, spaceBefore=4,
                                                        spaceAfter=3),
                  Paragraph(esc("Sources: %s. Written by %s on MediaCenter using only these pages, then checked line "
-                               "by line against them. In brief headlines are copied from the sources word for word. "
+                               "by line against them. On this day: Wikipedia. Joke: icanhazdadjoke.com. "
                                "Check important details at the source."
                                % (", ".join(n for _, n in sources), model_name)), S["foot"])]
         buf = BytesIO()
@@ -1347,10 +1364,10 @@ def news_pdf(report, model_name, sources, extras=None):
         doc.build(body)
         return buf.getvalue(), doc.page
 
-    # Fill the last sheet: add as many "In brief" headlines as fit without starting a new page
+    # Fill the last sheet: add as many "On this day" events as fit without starting a new page
     # (two pages = one sheet printed two-sided).
     data, pages = build(0)
-    total = len(extras.get("brief", []))
+    total = len(extras.get("history", []))
     if total:
         allowed = max(2, pages)
         lo, hi, best = 1, total, None
@@ -1448,7 +1465,7 @@ def run_news(do_print, copies, duplex):
     if do_print:
         _, sections = parse_report(report)
         stories = [it for _, items in sections for it in items]
-        extras = {"weather": wx, "brief": brief_headlines(blocks, stories), "photos": {}}
+        extras = {"weather": wx, "history": on_this_day(), "joke": joke_of_the_day(), "photos": {}}
         # up to 2 photos from the feeds, for stories that clearly match a feed item (not the lead story)
         for head, text, src in stories[1:]:
             if len(extras["photos"]) >= 2 or not photos:
