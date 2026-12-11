@@ -48,6 +48,7 @@ It only listens on 127.0.0.1:5002. Caddy puts the password in front of it.
 """
 import base64
 import binascii
+import copy
 import ipaddress
 import json
 import os
@@ -142,7 +143,7 @@ class FetchError(Exception):
     pass
 
 
-def fetch_page(url, limit):
+def fetch_page(url, limit, photos=None):
     """Download a public web page and return (final_url, title, plain_text)."""
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
@@ -190,7 +191,7 @@ def fetch_page(url, limit):
     title = urlparse(url).hostname
     is_page = "html" in ctype or "xml" in ctype or text.lstrip()[:1] == "<"
     if is_page and re.search(r"<(rss|feed)[\s>]", text[:3000], re.I):
-        title, text = read_feed(text, title)
+        title, text = read_feed(text, title, photos)
     elif is_page:
         soup = BeautifulSoup(text, "html.parser")
         if soup.title and soup.title.string:
@@ -210,8 +211,9 @@ def fetch_page(url, limit):
     return url, title, text
 
 
-def read_feed(xml, fallback_title):
-    """An RSS or Atom news feed -> (feed title, "- headline: summary" lines)."""
+def read_feed(xml, fallback_title, photos=None):
+    """An RSS or Atom news feed -> (feed title, "- headline: summary" lines). If a list is given as
+    photos, each item's picture is added to it as {"headline", "summary", "url", "credit"}."""
     soup = BeautifulSoup(xml, "html.parser")
     head = soup.find("title")
     title = head.get_text(strip=True)[:150] if head else fallback_title
@@ -223,7 +225,52 @@ def read_feed(xml, fallback_title):
         summary = BeautifulSoup(d.get_text(" ", strip=True), "html.parser").get_text(" ", strip=True) if d else ""
         if headline:
             lines.append("- %s%s" % (headline, (": " + summary[:300]) if summary and summary != headline else ""))
+        if photos is not None and headline:
+            pic = None
+            for tag in item.find_all(["media:content", "media:thumbnail", "enclosure"]):
+                kind = (tag.get("type") or tag.get("medium") or "image").lower()
+                if tag.get("url") and "image" in kind:
+                    if pic is None or int(tag.get("width") or 0) > int(pic.get("width") or 0):
+                        pic = tag
+            if pic is not None:
+                url = pic["url"]
+                url = re.sub(r"(ichef\.bbci\.co\.uk/(?:ace/standard|news))/\d+/", r"\1/800/", url)  # bigger BBC copy
+                credit = item.find(["media:credit", "dc:creator"])
+                photos.append({"headline": headline, "summary": summary[:300], "url": url,
+                               "credit": credit.get_text(" ", strip=True)[:80] if credit else ""})
     return title, "\n".join(lines)
+
+
+def fetch_image(url, max_bytes=4 * 1024 * 1024):
+    """Download a public picture (JPEG/PNG/WebP) with the same home-network block as fetch_page."""
+    deadline = time.monotonic() + 15
+    _guard.on = True
+    try:
+        for _ in range(4):
+            if urlparse(url).scheme not in ("http", "https"):
+                raise FetchError("not a web address")
+            try:
+                r = web.get(url, timeout=(5, 10), stream=True, allow_redirects=False)
+            except (PermissionError, requests.RequestException):
+                raise FetchError("couldn't download the picture")
+            if r.is_redirect:
+                url = urljoin(url, r.headers.get("Location", ""))
+                r.close()
+                continue
+            break
+        else:
+            raise FetchError("too many redirects")
+        if r.status_code >= 400 or not r.headers.get("Content-Type", "").lower().startswith("image/"):
+            raise FetchError("not a picture")
+        body = b""
+        for chunk in r.iter_content(65536):
+            body += chunk
+            if len(body) > max_bytes or time.monotonic() > deadline:
+                raise FetchError("picture too big or too slow")
+        r.close()
+        return body
+    finally:
+        _guard.on = False
 
 
 # ---------------------------------------------------------------- web search
@@ -849,6 +896,77 @@ def weather_line(text, place=""):
         return ((place + ": ") if place and not first.lower().startswith(place.split(",")[0].lower()) else "") + first[:200]
 
 
+def weather_details(text):
+    """Today's 3-hourly temperatures and rain chances, tomorrow's outlook and sunrise/sunset from
+    wttr.in's j1 data, for the chart on the printout. None if the data isn't there."""
+    try:
+        data = json.loads(text)
+        today, hours = data["weather"][0], []
+        for h in today["hourly"]:
+            t = int(h["time"]) // 100
+            label = "12a" if t == 0 else "12p" if t == 12 else ("%da" % t if t < 12 else "%dp" % (t - 12))
+            hours.append((label, int(h["tempF"]), int(h.get("chanceofrain", 0)), int(h.get("chanceofsnow", 0))))
+        out = {"hours": hours}
+        if len(data["weather"]) > 1:
+            tm = data["weather"][1]
+            mid = tm["hourly"][len(tm["hourly"]) // 2] if tm.get("hourly") else {}
+            desc = (mid.get("weatherDesc") or [{}])[0].get("value", "").strip().capitalize()
+            rain = max((int(h.get("chanceofrain", 0)) for h in tm.get("hourly", [])), default=0)
+            out["tomorrow"] = "Tomorrow: %shigh %s°F, low %s°F%s." % (
+                (desc + ", ") if desc else "", tm["maxtempF"], tm["mintempF"],
+                (", up to %d%% chance of rain" % rain) if rain >= 10 else "")
+        astro = (today.get("astronomy") or [{}])[0]
+        if astro.get("sunrise") and astro.get("sunset"):
+            out["sun"] = "Sunrise %s · Sunset %s" % (astro["sunrise"].lstrip("0"), astro["sunset"].lstrip("0"))
+        return out if len(hours) >= 4 else None
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def brief_headlines(blocks, stories, limit=40):
+    """Exact headlines from the feeds and headline pages (not Wikipedia) that the report didn't use,
+    for the "In brief" list. Copied word for word by code, so nothing can be made up."""
+    used = [set(re.findall(r"[a-z]{4,}", (h + " " + t).lower())) for h, t, _ in stories]
+    per_source = []
+    for name, text in blocks:
+        if "wikipedia" in name.lower():
+            continue
+        found = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("- "):
+                head = line[2:].split(": ")[0].strip()
+                full = line[2:]
+            elif not re.search(r"[.!?]$", line) or len(line.split()) <= 14:
+                head = line
+            else:
+                continue
+            if not line.startswith("- "):
+                full = head
+            words = head.split()
+            if not (4 <= len(words) <= 20) or head.endswith(":") or "[" in head:
+                continue
+            w = set(re.findall(r"[a-z]{4,}", head.lower()))
+            wf = set(re.findall(r"[a-z]{4,}", full.lower()))
+            # skip it if a story already covers it (judged on the headline and its summary)
+            if not w or any(len(w & u) / len(w) >= 0.4 or len(wf & u) / max(3, min(len(wf), len(u))) >= 0.6
+                            for u in used):
+                continue
+            used.append(w)
+            found.append(head)
+            if len(found) >= 10:
+                break
+        if found:
+            per_source.append((name, found))
+    out = []
+    while per_source and len(out) < limit:          # take turns so one source doesn't crowd the rest
+        for name, found in list(per_source):
+            out.append((name, found.pop(0)))
+            if not found:
+                per_source.remove((name, found))
+    return out[:limit]
+
+
 def news_sources():
     """(address, name) pairs from chat/news.txt, re-read every time."""
     try:
@@ -983,9 +1101,13 @@ def parse_report(report):
     return weather, [(name, items) for name, items in sections if items]
 
 
-def news_pdf(report, model_name, sources):
+def news_pdf(report, model_name, sources, extras=None):
     """Lay the report out like a newspaper front page (Letter, three columns). Returns
-    (bytes, filename, mimetype); plain text if reportlab isn't installed."""
+    (bytes, filename, mimetype); plain text if reportlab isn't installed.
+    extras (all optional): {"weather": weather_details(), "brief": [(source, headline)],
+    "photos": {story text: (jpeg bytes, credit)}}. The "In brief" list is cut to what fits
+    without starting another page."""
+    extras = extras or {}
     try:
         from io import BytesIO
         from reportlab.lib import colors
@@ -995,7 +1117,8 @@ def news_pdf(report, model_name, sources):
         from reportlab.lib.units import inch
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
-        from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, FrameBreak, HRFlowable,
+        from reportlab.graphics.shapes import Circle, Drawing, Line, PolyLine, Rect, String
+        from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, FrameBreak, HRFlowable, Image,
                                         KeepTogether, NextPageTemplate, PageTemplate, Paragraph, Spacer, Table,
                                         TableStyle)
     except ImportError:
@@ -1037,6 +1160,12 @@ def news_pdf(report, model_name, sources):
         "text": st("text", fontSize=9.5, leading=12, alignment=TA_LEFT),
         "src": st("src", fontName=fonts["i"], fontSize=7.5, leading=9.5, textColor=grey, spaceAfter=7),
         "foot": st("foot", fontName=fonts["i"], fontSize=7, leading=9, textColor=grey),
+        "brief": st("brief", fontSize=8.8, leading=10.8, leftIndent=7, firstLineIndent=-7, spaceAfter=2.5),
+        "briefsrc": st("briefsrc", fontName=fonts["b"], fontSize=8, leading=10, textColor=grey, spaceBefore=3,
+                       spaceAfter=1.5),
+        "caption": st("caption", fontName=fonts["i"], fontSize=7, leading=8.5, textColor=grey, spaceBefore=1.5,
+                      spaceAfter=3),
+        "wxsmall": st("wxsmall", fontSize=8.8, leading=11),
     }
 
     def esc(t):
@@ -1111,29 +1240,130 @@ def news_pdf(report, model_name, sources):
         + columns(H - 2 * M - top_h - 0.42 * inch, M + 0.32 * inch))
     later = PageTemplate(id="inside", onPage=decorate,
                          frames=columns(H - 2 * M - 0.62 * inch, M + 0.32 * inch))
-    buf = BytesIO()
-    doc = BaseDocTemplate(buf, pagesize=letter, leftMargin=M, rightMargin=M, topMargin=M, bottomMargin=M,
-                          title="%s · %s" % (NEWS_MASTHEAD, when), author="dtiberiusk.com chat",
-                          pageTemplates=[page1, later])
+    head_story = story + [NextPageTemplate("inside"), FrameBreak()]
 
-    story += [NextPageTemplate("inside"), FrameBreak()]
+    def section_heading(label):
+        return [HRFlowable(width="100%", thickness=1.4, color=ink, spaceBefore=2, spaceAfter=2),
+                Paragraph(spaced_caps(label), S["section"]),
+                HRFlowable(width="100%", thickness=0.4, color=ink, spaceAfter=5)]
 
-    for name, items in sections:
-        label = "More top stories" if name.lower() == "top stories" else name
-        heading = [HRFlowable(width="100%", thickness=1.4, color=ink, spaceBefore=2, spaceAfter=2),
-                   Paragraph(spaced_caps(label), S["section"]),
-                   HRFlowable(width="100%", thickness=0.4, color=ink, spaceAfter=5)]
-        for n, (head, text, src) in enumerate(items):
-            piece = ([Paragraph(esc(head), S["head"])] if head else []) + [Paragraph(esc(text), S["text"])]
-            piece.append(Paragraph(esc(src), S["src"]) if src else Spacer(1, 7))
-            story.append(KeepTogether((heading if n == 0 else []) + piece))   # a heading never ends a column
+    def photo(data, credit):
+        """A news photo at column width, in greys (prints cleaner on the laser printer)."""
+        try:
+            from PIL import Image as PILImage
+            from io import BytesIO as B
+            im = PILImage.open(B(data))
+            im = im.convert("L")
+            im.thumbnail((900, 900))
+            out = B()
+            im.save(out, "JPEG", quality=85)
+            w, h = im.size
+            if not w or not h:
+                return []
+            dh = min(col_w * h / w, 2.2 * inch)
+            dw = dh * w / h
+            out.seek(0)
+            return [Image(out, width=dw, height=dh),
+                    Paragraph(esc("Photo: " + credit) if credit else "&nbsp;", S["caption"])]
+        except Exception:
+            return []
 
-    story += [CondPageBreak(0.6 * inch), HRFlowable(width="100%", thickness=0.4, color=grey, spaceBefore=4, spaceAfter=3),
-              Paragraph(esc("Sources: %s. Written by %s on MediaCenter using only these pages, then checked line "
-                            "by line against them. Check important details at the source."
-                            % (", ".join(n for _, n in sources), model_name)), S["foot"])]
-    doc.build(story)
-    return buf.getvalue(), "news.pdf", "application/pdf"
+    def weather_chart(hours):
+        """Temperature line over chance-of-rain bars, every 3 hours, drawn from the numbers."""
+        cw, ch = col_w, 1.5 * inch
+        left, bottom, top = 4, 24, 12
+        d = Drawing(cw, ch)
+        plot_w, plot_h = cw - left * 2, ch - bottom - top
+        step = plot_w / len(hours)
+        temps = [t for _, t, _, _ in hours]
+        lo, hi = min(temps), max(temps)
+        span = max(hi - lo, 6)
+        hi = lo + span
+        pts = []
+        for i, (label, t, rain, snow) in enumerate(hours):
+            x = left + step * (i + 0.5)
+            chance = max(rain, snow)
+            if chance:
+                bh = plot_h * chance / 100.0
+                d.add(Rect(x - step * 0.32, bottom, step * 0.64, bh, fillColor=colors.HexColor("#cfcfcf"),
+                           strokeColor=None))
+            d.add(String(x, 13, ("%d%%" % chance) if chance else "–", fontName=fonts["r"], fontSize=6,
+                         fillColor=grey, textAnchor="middle"))
+            y = bottom + plot_h * (0.4 + 0.5 * (t - lo) / (hi - lo))     # line stays above the bars
+            pts.append((x, y))
+            d.add(String(x, 4, label, fontName=fonts["r"], fontSize=6.5, fillColor=grey, textAnchor="middle"))
+        d.add(Line(left, bottom, cw - left, bottom, strokeColor=grey, strokeWidth=0.5))
+        d.add(PolyLine([c for pt in pts for c in pt], strokeColor=ink, strokeWidth=1.3))
+        for (x, y), t in zip(pts, temps):
+            d.add(Circle(x, y, 1.6, fillColor=ink, strokeColor=None))
+            d.add(String(x, y + 4, "%d°" % t, fontName=fonts["b"], fontSize=7, fillColor=ink, textAnchor="middle"))
+        return d
+
+    def build(n_brief):
+        body = copy.deepcopy(head_story)              # flowables change while laid out; use fresh ones
+        for name, items in sections:
+            label = "More top stories" if name.lower() == "top stories" else name
+            heading = section_heading(label)
+            for n, (head, text, src) in enumerate(items):
+                pic = extras.get("photos", {}).get(text)
+                piece = photo(*pic) if pic else []
+                piece += ([Paragraph(esc(head), S["head"])] if head else []) + [Paragraph(esc(text), S["text"])]
+                piece.append(Paragraph(esc(src), S["src"]) if src else Spacer(1, 7))
+                body.append(KeepTogether((heading if n == 0 else []) + piece))   # a heading never ends a column
+
+        wx = extras.get("weather")
+        if wx:
+            block = section_heading("Weather today") + [weather_chart(wx["hours"]),
+                Paragraph("Temperature (°F), with chance of rain (bars and lower row), every 3 hours.",
+                          S["caption"])]
+            if wx.get("tomorrow"):
+                block.append(Paragraph(esc(wx["tomorrow"]), S["wxsmall"]))
+            if wx.get("sun"):
+                block.append(Paragraph(esc(wx["sun"]), S["wxsmall"]))
+            block.append(Spacer(1, 7))
+            body.append(KeepTogether(block))
+
+        groups = {}
+        for src, line in extras.get("brief", [])[:n_brief]:     # grouped by source, in source order
+            groups.setdefault(src, []).append(line)
+        heading = section_heading("In brief")
+        for src, lines in groups.items():
+            for j, line in enumerate(lines):
+                piece = ([Paragraph(esc(src), S["briefsrc"])] if j == 0 else [])
+                piece.append(Paragraph("•&nbsp;" + esc(line), S["brief"]))
+                body.append(KeepTogether(heading + piece))
+                heading = []
+
+        body += [CondPageBreak(0.6 * inch), HRFlowable(width="100%", thickness=0.4, color=grey, spaceBefore=4,
+                                                       spaceAfter=3),
+                 Paragraph(esc("Sources: %s. Written by %s on MediaCenter using only these pages, then checked line "
+                               "by line against them. In brief headlines are copied from the sources word for word. "
+                               "Check important details at the source."
+                               % (", ".join(n for _, n in sources), model_name)), S["foot"])]
+        buf = BytesIO()
+        doc = BaseDocTemplate(buf, pagesize=letter, leftMargin=M, rightMargin=M, topMargin=M, bottomMargin=M,
+                              title="%s · %s" % (NEWS_MASTHEAD, when), author="dtiberiusk.com chat",
+                              pageTemplates=[page1, later])
+        doc.build(body)
+        return buf.getvalue(), doc.page
+
+    # Fill the last sheet: add as many "In brief" headlines as fit without starting a new page
+    # (two pages = one sheet printed two-sided).
+    data, pages = build(0)
+    total = len(extras.get("brief", []))
+    if total:
+        allowed = max(2, pages)
+        lo, hi, best = 1, total, None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            d2, p2 = build(mid)
+            if p2 <= allowed:
+                best, lo = d2, mid + 1
+            else:
+                hi = mid - 1
+        if best is not None:
+            data = best
+    return data, "news.pdf", "application/pdf"
 
 
 def send_to_printer(data, filename, mimetype, copies=1, duplex=False):
@@ -1158,25 +1388,28 @@ def run_news(do_print, copies, duplex):
     room = int(ctx * 3.5) - 7000 - len(NEWS_PROMPT)            # leave ~2,000 tokens for the report
     each = max(1500, room // max(1, len(sources)))
 
-    material, used, blocks, weather = [], [], [], ""
+    material, used, blocks, weather, wx, photos = [], [], [], "", None, []
     for url, name in sources:
         yield event({"type": "status", "text": "Reading " + name})
         is_weather = name.lower().startswith("weather")
         by_day = "current_events" in url.lower()
         try:
-            _, _, text = fetch_page(url, 400000 if is_weather else (200000 if by_day else each))
+            found = []
+            _, _, text = fetch_page(url, 400000 if is_weather else (200000 if by_day else each), found)
         except FetchError as e:
             yield event({"type": "status", "text": "Skipped %s: %s" % (name, e)})
             continue
         if is_weather:
             place = name.partition(":")[2].strip()
             weather = weather_line(text, place)
+            wx = weather_details(text)
             continue
         if by_day:
             text = recent_days(text, 2)[:each]
         material.append("[Source: %s]\n%s\n[End of %s]" % (name, text, name))
         used.append((url, name))
         blocks.append((name, text))
+        photos += [dict(p, source=name) for p in found]
     if len(used) < 2:
         yield event({"type": "error", "text": "Couldn't read enough news sources (%d of %d), so no report was made."
                      % (len(used), len(sources))})
@@ -1213,8 +1446,32 @@ def run_news(do_print, copies, duplex):
     yield event({"type": "sources", "items": [{"title": n, "url": u} for u, n in used]})
 
     if do_print:
+        _, sections = parse_report(report)
+        stories = [it for _, items in sections for it in items]
+        extras = {"weather": wx, "brief": brief_headlines(blocks, stories), "photos": {}}
+        # up to 2 photos from the feeds, for stories that clearly match a feed item (not the lead story)
+        for head, text, src in stories[1:]:
+            if len(extras["photos"]) >= 2 or not photos:
+                break
+            words = set(re.findall(r"[a-z]{4,}", (head + " " + text).lower()))
+            best, score = None, 0.0
+            for p in photos:
+                if p["source"].lower() != src.lower():
+                    continue
+                pw = set(re.findall(r"[a-z]{4,}", (p["headline"] + " " + p["summary"]).lower()))
+                sc = len(words & pw) / max(1, min(len(words), len(pw)))
+                if sc > score:
+                    best, score = p, sc
+            if best and score >= 0.35:
+                try:
+                    if not extras["photos"]:
+                        yield event({"type": "status", "text": "Getting photos"})
+                    extras["photos"][text] = (fetch_image(best["url"]), best["credit"] or src)
+                    photos.remove(best)
+                except FetchError:
+                    pass
         yield event({"type": "status", "text": "Printing"})
-        data, filename, mimetype = news_pdf(report, model, used)
+        data, filename, mimetype = news_pdf(report, model, used, extras)
         reply = send_to_printer(data, filename, mimetype, copies, duplex)
         if reply.get("ok"):
             yield event({"type": "printed", "job": reply.get("job"),
