@@ -200,8 +200,10 @@ def fetch_page(url, limit, photos=None, headers=None):
         for tag in soup(["script", "style", "noscript", "svg", "nav", "header", "footer",
                          "aside", "form", "iframe", "button", "template"]):
             tag.decompose()
+        for tag in soup.select(".mw-editsection, .reference, sup.reference, .navbox, .reflist, .mw-cite-backlink"):
+            tag.decompose()                                  # Wikipedia's [edit] links, [12] markers, link boxes
         main = soup.find("article") or soup.find("main") or soup.body or soup
-        text = main.get_text("\n")
+        text = html_text(main)
     lines = [re.sub(r"[ \t ]+", " ", ln).strip() for ln in text.splitlines()]
     text = "\n".join(ln for ln in lines if ln)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -210,6 +212,30 @@ def fetch_page(url, limit, photos=None, headers=None):
     if len(text) > limit:
         text = text[:limit] + "\n[... page cut off here to fit ...]"
     return url, title, text
+
+
+BLOCK_TAGS = {"p", "div", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+              "blockquote", "pre", "dd", "dt", "dl", "figcaption", "caption", "article", "main", "hr", "address"}
+
+
+def html_text(node):
+    """Readable text: one line per paragraph, heading, list item or table row. Links, bold text and
+    the like stay inside their sentence (a plain get_text("\\n") breaks the line at every link)."""
+    for br in node.find_all("br"):
+        br.replace_with("\n")
+    for cell in node.find_all(["td", "th"]):
+        cell.append(" | ")
+    for tag in node.find_all(BLOCK_TAGS):
+        tag.insert_before("\n")
+        tag.append("\n")
+    text = node.get_text("")
+    text = text.replace("1\u20442", "\u00bd").replace("\u00a0", " ")    # Wikipedia's 7 1/2 -> 7½
+    lines = []
+    for ln in text.splitlines():
+        ln = re.sub(r"\s+", " ", ln).strip().rstrip("|").strip()
+        if ln:
+            lines.append(ln)
+    return "\n".join(lines)
 
 
 def read_feed(xml, fallback_title, photos=None):
@@ -657,7 +683,8 @@ def ollama_stream(messages, opts, use_tools):
         "model": opts["model"],
         "messages": messages,
         "stream": True,
-        "options": {"num_ctx": opts["num_ctx"]},
+        # a cap on answer length, so a model stuck in a loop stops by itself (thinking counts too)
+        "options": {"num_ctx": opts["num_ctx"], "num_predict": 6000 if opts.get("think") else 3000},
     }
     if opts.get("temperature") is not None:
         body["options"]["temperature"] = opts["temperature"]
