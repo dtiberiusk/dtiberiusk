@@ -786,8 +786,8 @@ NEWS_PROMPT = (
     "- If a source only gives a headline, keep the bullet to what the headline says.\n"
     "- Use mainly the most recent one or two days of news.\n"
     "- Each story appears only once in the whole briefing.\n"
-    "- End every bullet with the name of the source it came from, exactly as written in its [Source: ...] "
-    "label, in parentheses. Never cite outlets mentioned inside the text, such as (Reuters) or (AFP).\n"
+    "- End every bullet with the name of the source it came from in parentheses, for example (BBC News), "
+    "using the name from that source's label. Never cite outlets mentioned inside the text, such as Reuters or AFP.\n"
     "Layout:\n"
     "# Daily News: {today}\n"
     "{weather}"
@@ -879,9 +879,10 @@ def check_report(report, blocks):
         stats["checked"] += 1
         body = m.group(2).strip()
         cited = None
-        tail = re.search(r"\s*\(([^()]{2,60})\)\s*\.?$", body)
+        # the label the model put at the end: (BBC News) or [Source: BBC News] or [BBC News]
+        tail = re.search(r"\s*(?:\(([^()]{2,60})\)|\[(?:Source:\s*)?([^\[\]]{2,60})\])\s*\.?$", body)
         if tail:
-            cited, body = tail.group(1).strip(), body[:tail.start()].rstrip()
+            cited, body = (tail.group(1) or tail.group(2)).strip(), body[:tail.start()].rstrip()
         names, nums = key_terms(body)
         terms = names | nums
         best, best_score = None, -1.0
