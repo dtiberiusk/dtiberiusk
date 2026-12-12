@@ -73,7 +73,7 @@ SEARCH_URL = "https://ollama.com/api/web_search"
 
 RESULT_CHARS = 1200                    # one search result
 IMAGE_COST = 4000                      # rough context used by one picture, in characters
-MAX_ROUNDS = 3                         # tool rounds per message
+MAX_ROUNDS = 4                         # tool rounds per message
 MAX_MESSAGES = 60
 MAX_MESSAGE_CHARS = 20000
 MAX_IMAGES = 4                         # per message
@@ -494,6 +494,11 @@ SITES = ("Good websites for new information are listed below. Open them with fet
          "has {query}, replace it with your search words joined by + (for example Harbor+painting). For news, "
          "weather, recent events, or facts you aren't sure of, read one of these sites instead of saying you "
          "can't look it up or guessing:\n%s\n")
+MATH_TOOLS = ("Never do arithmetic, unit conversions or date math in your head, even simple ones: call a tool and use its "
+    "result exactly. calculate: any sum, total, fee, tip, tax, discount, percentage or average. convert: units, "
+    "cooking measures, temperatures and time zones. date_difference: ages, how long since or until, days between "
+    "dates. date_add: deadlines, 'what date is N days/business days from X', the weekday of a date. Today's date is "
+    "already known to the tools. If a tool says it couldn't work something out, fix the input and try once more. ")
 WEB_NONE = "You can't use the internet, but pages and files the user shares are included in their message. "
 VISION_ON = ("You CAN see pictures: when the user attaches photos or screenshots, the images themselves are "
              "part of their message. Look at them and describe or answer about what you see. Never say you can't "
@@ -506,8 +511,576 @@ CURRENT = re.compile(r"\b(today|tonight|yesterday|this (week|month|year)|right n
                      r"prices?|release date|who won|20(2[5-9]|3\d))\b", re.I)
 
 
+# ---------------------------------------------------------------- everyday math tools
+# Worked out by code, so numbers and dates are exact. The model calls them as tools (see tools()).
+
+import ast as _ast
+import calendar as _calendar
+import math as _math
+import statistics as _stats
+from datetime import time as _time, timedelta as _td
+
+
+def _mean(*xs):
+    xs = _flat(xs)
+    return sum(xs) / len(xs)
+
+
+def _flat(xs):
+    out = []
+    for x in xs:
+        out += list(x) if isinstance(x, (list, tuple)) else [x]
+    if not out:
+        raise ValueError("no numbers given")
+    return out
+
+
+def _loan_payment(principal, annual_rate, months):
+    """Monthly payment on a loan: principal, yearly interest rate in %, number of months."""
+    r = annual_rate / 100 / 12
+    return principal / months if r == 0 else principal * r / (1 - (1 + r) ** -months)
+
+
+def _compound(principal, annual_rate, years, per_year=12):
+    """Balance after compound interest: principal, yearly rate in %, years, compounding times per year."""
+    return principal * (1 + annual_rate / 100 / per_year) ** (per_year * years)
+
+
+CALC_FUNCS = {
+    "round": round, "floor": _math.floor, "ceil": _math.ceil, "abs": abs, "min": lambda *x: min(_flat(x)),
+    "max": lambda *x: max(_flat(x)), "sum": lambda *x: sum(_flat(x)), "sqrt": _math.sqrt,
+    "cbrt": lambda x: math_copysign_root(x), "mean": _mean, "avg": _mean, "average": _mean,
+    "median": lambda *x: _stats.median(_flat(x)), "stdev": lambda *x: _stats.stdev(_flat(x)),
+    "ln": _math.log, "log": lambda x, b=10: _math.log(x, b), "log10": _math.log10, "log2": _math.log2,
+    "exp": _math.exp, "factorial": lambda n: _math.factorial(int(n)) if 0 <= n <= 170 else None,
+    "sin": lambda d: _math.sin(_math.radians(d)), "cos": lambda d: _math.cos(_math.radians(d)),
+    "tan": lambda d: _math.tan(_math.radians(d)),
+    "percent": lambda part, whole: part / whole * 100,           # what % is part of whole
+    "change": lambda old, new: (new - old) / old * 100,          # % change from old to new
+    "loan_payment": _loan_payment, "compound": _compound,
+}
+CALC_CONSTS = {"pi": _math.pi, "e": _math.e}
+
+
+def math_copysign_root(x):
+    return _math.copysign(abs(x) ** (1 / 3), x)
+
+
+def _prep(expr):
+    """Everyday notation -> Python: 15% of 200, 200 + 15%, $1,850, ×, ÷, ^, 'mod'."""
+    e = str(expr).strip()
+    e = e.replace("×", "*").replace("÷", "/").replace("−", "-").replace("^", "**")
+    e = re.sub(r"[$€£¥]", "", e)
+    e = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", e)                     # 1,850 -> 1850 (keeps round(x, 2))
+    num = r"(\d+(?:\.\d+)?)"
+    e = re.sub(num + r"\s*%\s*of\b", r"(\1/100)*", e, flags=re.I)        # 15% of 200
+    e = re.sub(r"(\d+(?:\.\d+)?|\))\s*([+-])\s*" + num + r"\s*%(?!\s*\d)", r"\1*(1\2\3/100)", e)  # 200 + 15%
+    e = re.sub(num + r"\s*%(?!\s*[\d(])", r"(\1/100)", e)               # 7.5% on its own
+    e = re.sub(r"\bmod\b", "%", e, flags=re.I)
+    return e
+
+
+def _fmt(v):
+    if isinstance(v, bool):
+        raise ValueError("unsupported")
+    if isinstance(v, float):
+        if not _math.isfinite(v):
+            raise ValueError("the result isn't a finite number")
+        if v.is_integer() and abs(v) < 1e15:
+            v = int(v)
+    if isinstance(v, int):
+        return "{:,}".format(v)
+    s = "{:,.10f}".format(v).rstrip("0").rstrip(".") if abs(v) >= 1e-6 else "%.6g" % v
+    if abs(v) >= 1 and len(s.split(".")[-1]) > 2 and "." in s:
+        s += " (about {:,.2f})".format(v)
+    return s
+
+
+def calculate(expr):
+    """Exact arithmetic. Several steps can be separated with ';' and named: 'rent = 1850; rent * 12'."""
+    names = dict(CALC_CONSTS)
+
+    def ev(n):
+        if isinstance(n, _ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+            return n.value
+        if isinstance(n, _ast.Name) and n.id in names:
+            return names[n.id]
+        if isinstance(n, (_ast.List, _ast.Tuple)):
+            return [ev(x) for x in n.elts]
+        if isinstance(n, _ast.UnaryOp) and isinstance(n.op, (_ast.USub, _ast.UAdd)):
+            v = ev(n.operand)
+            return -v if isinstance(n.op, _ast.USub) else v
+        if isinstance(n, _ast.BinOp):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, _ast.Pow) and (abs(b) > 1000 or abs(a) > 1e100):
+                raise ValueError("number too big")
+            ops = {_ast.Add: lambda: a + b, _ast.Sub: lambda: a - b, _ast.Mult: lambda: a * b,
+                   _ast.Div: lambda: a / b, _ast.FloorDiv: lambda: a // b, _ast.Mod: lambda: a % b,
+                   _ast.Pow: lambda: a ** b}
+            if type(n.op) not in ops:
+                raise ValueError("unsupported")
+            return ops[type(n.op)]()
+        if (isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name) and n.func.id in CALC_FUNCS
+                and not n.keywords and len(n.args) <= 200):
+            v = CALC_FUNCS[n.func.id](*[ev(a) for a in n.args])
+            if v is None:
+                raise ValueError("number out of range")
+            return v
+        raise ValueError("unsupported")
+
+    steps, last, shown = [s for s in re.split(r"[;\n]", str(expr)[:2000]) if s.strip()], None, []
+    if not steps or len(steps) > 20:
+        return "Couldn't calculate that: give one expression, or up to 20 steps separated by ;"
+    try:
+        for step in steps:
+            m = re.match(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+)$", step)
+            name, body = (m.group(1), m.group(2)) if m else (None, step)
+            if name and (name in CALC_FUNCS or name in CALC_CONSTS):
+                raise ValueError("'%s' is a built-in name; pick another" % name)
+            last = ev(_ast.parse(_prep(body), mode="eval").body)
+            if isinstance(last, list):
+                raise ValueError("a list needs a function such as mean() or sum()")
+            if name:
+                names[name] = last
+                shown.append("%s = %s" % (name, _fmt(last)))
+        result = _fmt(last)
+    except ZeroDivisionError:
+        return "Couldn't calculate that: division by zero."
+    except (ValueError, SyntaxError, TypeError, OverflowError, _stats.StatisticsError) as e:
+        return ("Couldn't calculate that (%s). Use numbers, + - * / ** ( ), %% for percent, mod for remainder, "
+                "and the functions listed in the tool description." % (str(e)[:80] or "unsupported"))
+    return "%s%s = %s" % ("; ".join(shown) + "; " if len(steps) > 1 and shown else "", steps[-1].strip(), result)
+
+
+# ---- units
+
+UNITS = {}      # alias -> (kind, factor to the base unit)
+
+
+def _units(kind, table):
+    for names, factor in table:
+        for n in names.split("|"):
+            UNITS[n] = (kind, factor)
+
+
+_units("length", [("mm|millimeter|millimeters|millimetre|millimetres", 0.001),
+                  ("cm|centimeter|centimeters|centimetre|centimetres", 0.01), ("m|meter|meters|metre|metres", 1),
+                  ("km|kilometer|kilometers|kilometre|kilometres", 1000), ("in|inch|inches|\"", 0.0254),
+                  ("ft|foot|feet|'", 0.3048), ("yd|yard|yards", 0.9144), ("mi|mile|miles", 1609.344),
+                  ("nmi|nautical mile|nautical miles", 1852)])
+_units("weight", [("mg|milligram|milligrams", 1e-6), ("g|gram|grams", 0.001), ("kg|kilo|kilos|kilogram|kilograms", 1),
+                  ("oz|ounce|ounces", 0.028349523125), ("lb|lbs|pound|pounds", 0.45359237),
+                  ("st|stone|stones", 6.35029318), ("ton|tons|short ton", 907.18474),
+                  ("tonne|tonnes|metric ton", 1000)])
+_units("volume", [("ml|milliliter|milliliters|millilitre|millilitres", 0.001), ("l|liter|liters|litre|litres", 1),
+                  ("tsp|teaspoon|teaspoons", 0.00492892159375), ("tbsp|tablespoon|tablespoons", 0.01478676478125),
+                  ("fl oz|floz|fluid ounce|fluid ounces", 0.0295735295625), ("cup|cups", 0.2365882365),
+                  ("pt|pint|pints", 0.473176473), ("qt|quart|quarts", 0.946352946),
+                  ("gal|gallon|gallons", 3.785411784), ("cubic foot|cubic feet|cu ft|ft3", 28.316846592),
+                  ("cubic meter|cubic meters|m3", 1000)])
+_units("area", [("sq in|square inch|square inches|in2", 0.00064516), ("sq ft|square foot|square feet|ft2", 0.09290304),
+                ("sq yd|square yard|square yards", 0.83612736), ("sq m|square meter|square meters|m2", 1),
+                ("acre|acres", 4046.8564224), ("hectare|hectares|ha", 10000),
+                ("sq km|square kilometer|square kilometers|km2", 1e6), ("sq mi|square mile|square miles", 2589988.110336)])
+_units("speed", [("mph|miles per hour", 0.44704), ("km/h|kph|kmh|kilometers per hour", 1 / 3.6),
+                 ("m/s|meters per second", 1), ("knot|knots|kn", 0.514444), ("ft/s|feet per second", 0.3048)])
+_units("time", [("s|sec|secs|second|seconds", 1), ("min|mins|minute|minutes", 60), ("h|hr|hrs|hour|hours", 3600),
+                ("day|days", 86400), ("week|weeks", 604800), ("year|years", 31557600)])
+_units("data", [("b|byte|bytes", 1), ("kb|kilobyte|kilobytes", 1e3), ("mb|megabyte|megabytes", 1e6),
+                ("gb|gigabyte|gigabytes", 1e9), ("tb|terabyte|terabytes", 1e12)])
+_units("energy", [("cal|calorie|calories|kcal", 4184), ("kj|kilojoule|kilojoules", 1000), ("j|joule|joules", 1),
+                  ("kwh|kilowatt hour|kilowatt hours", 3.6e6)])
+_units("fuel", [("mpg|miles per gallon", 1), ("km/l|kilometers per liter", 2.352145833)])
+TEMPS = {"c": "C", "°c": "C", "celsius": "C", "f": "F", "°f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
+
+TIME_ZONES = {"eastern": "America/New_York", "et": "America/New_York", "est": "America/New_York",
+              "edt": "America/New_York", "new york": "America/New_York", "falls church": "America/New_York",
+              "central": "America/Chicago", "ct": "America/Chicago", "cst": "America/Chicago", "chicago": "America/Chicago",
+              "mountain": "America/Denver", "mt": "America/Denver", "mst": "America/Denver", "denver": "America/Denver",
+              "pacific": "America/Los_Angeles", "pt": "America/Los_Angeles", "pst": "America/Los_Angeles",
+              "pdt": "America/Los_Angeles", "los angeles": "America/Los_Angeles", "california": "America/Los_Angeles",
+              "alaska": "America/Anchorage", "hawaii": "Pacific/Honolulu", "utc": "UTC", "gmt": "UTC",
+              "london": "Europe/London", "uk": "Europe/London", "paris": "Europe/Paris", "berlin": "Europe/Berlin",
+              "madrid": "Europe/Madrid", "rome": "Europe/Rome", "moscow": "Europe/Moscow", "dubai": "Asia/Dubai",
+              "india": "Asia/Kolkata", "delhi": "Asia/Kolkata", "mumbai": "Asia/Kolkata", "tokyo": "Asia/Tokyo",
+              "japan": "Asia/Tokyo", "seoul": "Asia/Seoul", "beijing": "Asia/Shanghai", "china": "Asia/Shanghai",
+              "hong kong": "Asia/Hong_Kong", "singapore": "Asia/Singapore", "sydney": "Australia/Sydney",
+              "tashkent": "Asia/Tashkent", "uzbekistan": "Asia/Tashkent", "toronto": "America/Toronto",
+              "mexico city": "America/Mexico_City", "sao paulo": "America/Sao_Paulo"}
+
+
+def _zone(name):
+    from zoneinfo import ZoneInfo
+    key = str(name or "").strip().lower().replace(" time", "")
+    key = TIME_ZONES.get(key, str(name).strip())
+    try:
+        return ZoneInfo(key)
+    except Exception:
+        raise ValueError("unknown time zone \"%s\" (try a city or an IANA name like Europe/Paris)" % name)
+
+
+def convert(value, from_unit, to_unit):
+    """Units (length, weight, volume, cooking measures, area, speed, time, data, energy, fuel economy,
+    temperature) and time zones (value is a time, optionally with a date)."""
+    fu, tu = str(from_unit or "").strip().lower(), str(to_unit or "").strip().lower()
+    fu, tu = re.sub(r"\s+", " ", fu.rstrip(".")), re.sub(r"\s+", " ", tu.rstrip("."))
+    if fu in TEMPS or tu in TEMPS:
+        a, b = TEMPS.get(fu), TEMPS.get(tu)
+        if not a or not b:
+            raise ValueError("temperatures convert between C, F and K")
+        v = float(calculate_number(value))
+        c = {"C": v, "F": (v - 32) * 5 / 9, "K": v - 273.15}[a]
+        out = {"C": c, "F": c * 9 / 5 + 32, "K": c + 273.15}[b]
+        return "%s°%s = %s°%s" % (_fmt(v), a, _fmt(round(out, 2)), b)
+    if fu in UNITS and tu in UNITS:
+        (k1, f1), (k2, f2) = UNITS[fu], UNITS[tu]
+        if k1 != k2:
+            raise ValueError("can't convert %s (%s) to %s (%s)" % (fu, k1, tu, k2))
+        v = float(calculate_number(value))
+        if k1 == "fuel" and f1 != f2:
+            out = v * f1 / f2
+        else:
+            out = v * f1 / f2
+        return "%s %s = %s %s" % (_fmt(v), from_unit, _fmt(round(out, 6)), to_unit)
+    # time zones
+    when = parse_when(value)
+    src, dst = _zone(from_unit), _zone(to_unit)
+    t = when.replace(tzinfo=src).astimezone(dst)
+    f = lambda x: x.strftime("%I:%M %p %Z on %A, %B %d, %Y").lstrip("0").replace(" 0", " ")
+    return "%s (%s) = %s (%s)" % (f(when.replace(tzinfo=src)), from_unit, f(t), to_unit)
+
+
+def calculate_number(value):
+    if isinstance(value, (int, float)):
+        return value
+    r = calculate(value)
+    m = re.search(r"= (-?[\d,]+(?:\.\d+)?)", r)
+    if not m:
+        raise ValueError("couldn't read the number \"%s\"" % value)
+    return float(m.group(1).replace(",", ""))
+
+
+# ---- dates and times
+
+DATE_FORMATS = ("%Y-%m-%d", "%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y", "%d %B %Y", "%A, %B %d, %Y",
+                "%m/%d/%Y", "%m/%d/%y", "%B %d", "%b %d", "%B %Y", "%Y")
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def _nth_weekday(year, month, weekday, n):
+    """n-th weekday (0=Monday) of a month; n=-1 is the last one."""
+    if n > 0:
+        d = date(year, month, 1)
+        d += _td(days=(weekday - d.weekday()) % 7 + 7 * (n - 1))
+    else:
+        d = date(year, month, _calendar.monthrange(year, month)[1])
+        d -= _td(days=(d.weekday() - weekday) % 7)
+    return d
+
+
+def _easter(y):
+    a, b, c = y % 19, y // 100, y % 100
+    d, e = b // 4, b % 4
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    j, k = c // 4, c % 4
+    m = (a + 11 * h) // 319
+    r = (2 * e + 2 * j - k - h + m + 32) % 7
+    month = (h - m + r + 90) // 25
+    return date(y, month, (h - m + r + month + 19) % 32)
+
+
+def named_days(y):
+    """Holidays and well-known days in year y. 'federal' marks U.S. federal holidays."""
+    return {
+        "new year's day": (date(y, 1, 1), True), "martin luther king jr. day": (_nth_weekday(y, 1, 0, 3), True),
+        "valentine's day": (date(y, 2, 14), False), "presidents' day": (_nth_weekday(y, 2, 0, 3), True),
+        "st. patrick's day": (date(y, 3, 17), False), "easter": (_easter(y), False),
+        "mother's day": (_nth_weekday(y, 5, 6, 2), False), "memorial day": (_nth_weekday(y, 5, 0, -1), True),
+        "father's day": (_nth_weekday(y, 6, 6, 3), False), "juneteenth": (date(y, 6, 19), True),
+        "independence day": (date(y, 7, 4), True), "labor day": (_nth_weekday(y, 9, 0, 1), True),
+        "columbus day": (_nth_weekday(y, 10, 0, 2), True), "halloween": (date(y, 10, 31), False),
+        "election day": (_nth_weekday(y, 11, 0, 1) + _td(days=1), False),
+        "veterans day": (date(y, 11, 11), True), "thanksgiving": (_nth_weekday(y, 11, 3, 4), True),
+        "christmas eve": (date(y, 12, 24), False), "christmas": (date(y, 12, 25), True),
+        "new year's eve": (date(y, 12, 31), False),
+    }
+
+
+DAY_ALIASES = {"new year": "new year's day", "new years": "new year's day", "new years day": "new year's day",
+               "mlk day": "martin luther king jr. day", "martin luther king day": "martin luther king jr. day",
+               "presidents day": "presidents' day", "valentines day": "valentine's day", "valentines": "valentine's day",
+               "st patricks day": "st. patrick's day", "easter sunday": "easter", "mothers day": "mother's day",
+               "fathers day": "father's day", "fourth of july": "independence day", "4th of july": "independence day",
+               "july 4th": "independence day", "july fourth": "independence day", "veterans' day": "veterans day",
+               "thanksgiving day": "thanksgiving", "christmas day": "christmas", "xmas": "christmas",
+               "new years eve": "new year's eve"}
+
+
+def us_holidays(y):
+    """U.S. federal holidays as actually observed (Saturday -> Friday, Sunday -> Monday)."""
+    out = set()
+    for d, federal in named_days(y).values():
+        if federal:
+            out.add(d - _td(days=1) if d.weekday() == 5 else d + _td(days=1) if d.weekday() == 6 else d)
+    if date(y + 1, 1, 1).weekday() == 5:
+        out.add(date(y, 12, 31))
+    return out
+
+
+def _parse_clock(text):
+    t = text.strip().lower().replace(".", "")
+    if t in ("noon", "midday"):
+        return _time(12, 0)
+    if t == "midnight":
+        return _time(0, 0)
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm|a|p)?", t)
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    if ap and not 1 <= h <= 12 or h > 23 or mi > 59 or (not ap and m.group(2) is None):
+        return None
+    if ap:
+        h = h % 12 + (12 if ap.startswith("p") else 0)
+    return _time(h, mi)
+
+
+def parse_when(text):
+    """A date and/or time from everyday words: 2026-12-11, December 11, 2026, 12/11/2026, today, tomorrow,
+    next Tuesday, last Friday, in 3 weeks, 10 days ago, Christmas, Thanksgiving 2027, 3:30 PM, noon,
+    'tomorrow at 9am', 'Friday 5pm'. Returns a datetime (time 00:00 if none given)."""
+    raw = str(text if text is not None else "today").strip()
+    t = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", raw.lower()).replace(",", " ,").strip()
+    t = re.sub(r"\s+", " ", t).replace(" ,", ",")
+    clock = None
+    m = re.search(r"(?:\bat\s+)?\b(noon|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\d{1,2}:\d{2})$", t)
+    if m:
+        clock = _parse_clock(m.group(1))
+        if clock is not None:
+            t = t[:m.start()].strip().rstrip(",").strip()
+    today = date.today()
+    d = None
+    if t in ("", "today", "now", "tonight"):
+        d = today
+    elif t == "tomorrow":
+        d = today + _td(days=1)
+    elif t == "yesterday":
+        d = today - _td(days=1)
+    if d is None:
+        m = re.fullmatch(r"(next|this|last|coming)?\s*(monday|tuesday|wednesday|thursday|friday|saturday|sunday)", t)
+        if m:
+            wd, which = WEEKDAYS.index(m.group(2)), m.group(1) or "this"
+            ahead = (wd - today.weekday()) % 7
+            if which == "last":
+                d = today - _td(days=(today.weekday() - wd) % 7 or 7)
+            elif which == "next":
+                d = today + _td(days=ahead or 7)
+            else:
+                d = today + _td(days=ahead)
+    if d is None:
+        m = re.fullmatch(r"(?:in\s+)?(\d+)\s+(day|week|month|year)s?(\s+ago|\s+from now)?", t)
+        if m and (t.startswith("in ") or m.group(3)):
+            n = int(m.group(1)) * (-1 if m.group(3) and "ago" in m.group(3) else 1)
+            unit = m.group(2)
+            d = (today + _td(days=n * (7 if unit == "week" else 1)) if unit in ("day", "week")
+                 else add_months(today, n * (12 if unit == "year" else 1)))
+    if d is None:
+        m = re.fullmatch(r"(.+?)(?:\s+(\d{4}))?", t)
+        name = DAY_ALIASES.get(m.group(1).strip(), m.group(1).strip()) if m else ""
+        if name in named_days(today.year):
+            if m.group(2):
+                d = named_days(int(m.group(2)))[name][0]
+            else:
+                d = named_days(today.year)[name][0]
+                if d < today:
+                    d = named_days(today.year + 1)[name][0]       # the next one
+    if d is None and t:
+        cleaned = t.replace(".", "")
+        for f in DATE_FORMATS:
+            try:
+                p = datetime.strptime(cleaned.title() if "%B" in f or "%b" in f or "%A" in f else cleaned, f).date()
+            except ValueError:
+                continue
+            if f in ("%B %d", "%b %d"):
+                p = p.replace(year=today.year)
+            d = p
+            break
+    if d is None:
+        if clock is not None and not t:
+            d = today
+        else:
+            raise ValueError("couldn't read the date \"%s\" (try YYYY-MM-DD)" % raw)
+    return datetime.combine(d, clock or _time(0, 0))
+
+
+def parse_day(text):
+    return parse_when(text).date()
+
+
+def add_months(d, months):
+    y, m = divmod(d.month - 1 + months, 12)
+    y += d.year
+    return d.replace(year=y, month=m + 1, day=min(d.day, _calendar.monthrange(y, m + 1)[1]))
+
+
+def business_days_between(a, b):
+    """Weekdays from a (not counted) to b (counted), skipping U.S. federal holidays."""
+    lo, hi, sign = (a, b, 1) if b >= a else (b, a, -1)
+    hol = set()
+    for y in range(lo.year, hi.year + 1):
+        hol |= us_holidays(y)
+    n, d = 0, lo
+    while d < hi and n < 100000:
+        d += _td(days=1)
+        if d.weekday() < 5 and d not in hol:
+            n += 1
+    return n * sign
+
+
+def _say(dt, with_time):
+    s = dt.strftime("%A, %B %d, %Y").replace(" 0", " ")
+    return s + (dt.strftime(" at %I:%M %p").replace(" 0", " ") if with_time else "")
+
+
+def date_difference(start, end="today"):
+    sa, sb = str(start or ""), str(end or "today")
+    a, b = parse_when(sa), parse_when(sb) if sb.strip().lower() not in ("now",) else datetime.now().replace(
+        second=0, microsecond=0)
+    timed = bool(re.search(r"\d:\d\d|am\b|pm\b|noon|midnight|\bnow\b", (sa + " " + sb).lower()))
+    later = b >= a
+    lo, hi = (a, b) if later else (b, a)
+    months = (hi.year - lo.year) * 12 + hi.month - lo.month
+    if datetime.combine(add_months(lo.date(), months), lo.time()) > hi:
+        months -= 1
+    rest = hi - datetime.combine(add_months(lo.date(), months), lo.time())
+    y, mo = divmod(months, 12)
+    total = hi - lo
+    hrs, mins = divmod(rest.seconds // 60, 60)
+    n = lambda v, word: "%s %s%s" % ("{:,}".format(v), word, "" if v == 1 else "s")
+    units = [(y, "year"), (mo, "month"), (rest.days, "day")] + ([(hrs, "hour"), (mins, "minute")] if timed else [])
+    shown = [n(v, w) for v, w in units if v] or [n(0, "minute" if timed else "day")]
+    parts = ", ".join(shown[:-1]) + (" and " if len(shown) > 1 else "") + shown[-1]
+    if timed:
+        parts += " (%s and %s in total)" % (n(total.days * 24 + total.seconds // 3600, "hour"),
+                                            n((total.seconds // 60) % 60, "minute"))
+    elif total.days >= 7:
+        parts += " (%s in total, or %s%s)" % (n(total.days, "day"), n(total.days // 7, "week"),
+                                              (" and " + n(total.days % 7, "day")) if total.days % 7 else "")
+    out = "From %s to %s: %s%s. Business days (Mon-Fri, not counting U.S. federal holidays): %s. " % (
+        _say(a, timed), _say(b, timed), parts, "" if later else " (the end is BEFORE the start)",
+        "{:,}".format(abs(business_days_between(a.date(), b.date()))))
+    if not timed and later and y >= 1:
+        out += "Someone born on %s is %d years old on %s." % (_say(a, False), y, _say(b, False))
+        if re.fullmatch(r"\s*\d{4}\s*", sa):
+            out += (" Only a year was given, so this assumes January 1: the person is %d if their birthday this "
+                    "year has passed, %d if not; ask for the birthday if it matters."
+                    % (b.year - a.year, b.year - a.year - 1))
+    return out
+
+
+def date_add(day, days=0, weeks=0, months=0, years=0, hours=0, minutes=0, business_days=0):
+    base = str(day or "today")
+    d = parse_when(base)
+    timed = bool(hours or minutes or re.search(r"\d:\d\d|am\b|pm\b|noon|midnight", base.lower()))
+    r = datetime.combine(add_months(d.date(), int(months or 0) + 12 * int(years or 0)), d.time())
+    r += _td(days=int(days or 0) + 7 * int(weeks or 0), hours=float(hours or 0), minutes=float(minutes or 0))
+    bd = int(business_days or 0)
+    if bd:
+        hol = set()
+        for y in range(r.year - 1, r.year + 2 + abs(bd) // 200):
+            hol |= us_holidays(y)
+        step = 1 if bd > 0 else -1
+        left = abs(bd)
+        while left:
+            r += _td(days=step)
+            if r.weekday() < 5 and r.date() not in hol:
+                left -= 1
+    change = ", ".join("%+g %s" % (float(v), n) for v, n in ((years, "years"), (months, "months"), (weeks, "weeks"),
+                       (days, "days"), (business_days, "business days"), (hours, "hours"), (minutes, "minutes")) if v)
+    if not change:
+        return "%s." % _say(d, timed)
+    return "%s %s is %s." % (_say(d, timed), change, _say(r, timed))
+
+
+def tool_result(name, args):
+    """Run one of the math tools for the model; errors come back as text it can act on."""
+    try:
+        if name == "calculate":
+            return calculate(args.get("expression", ""))
+        if name == "convert":
+            return convert(args.get("value", ""), args.get("from_unit", ""), args.get("to_unit", ""))
+        if name == "date_difference":
+            return date_difference(args.get("start"), args.get("end") or "today")
+        if name == "date_add":
+            return date_add(args.get("date") or "today", args.get("days"), args.get("weeks"), args.get("months"),
+                            args.get("years"), args.get("hours"), args.get("minutes"), args.get("business_days"))
+    except (ValueError, TypeError, OverflowError, KeyError) as e:
+        return "Couldn't work that out: %s" % e
+    return None
+
+
+MATH_TOOL_DEFS = [{
+    "type": "function",
+    "function": {
+        "name": "calculate",
+        "description": (
+            "Exact arithmetic. Use for EVERY sum, total, fee, tip, discount, tax, average or percentage. "
+            "Write it like: 75 + 10*3 | 15% of 84 | 84 + 20% | 1850 * 12 | round(1924.567, 2) | 17 mod 5. "
+            "Several steps: 'rent = 1850; rent * 12 + 400'. Functions: round, floor, ceil, abs, sqrt, cbrt, min, "
+            "max, sum, mean, median, stdev, ln, log, exp, factorial, sin/cos/tan (degrees), pi, e, "
+            "percent(part, whole) = what % part is of whole, change(old, new) = % change, "
+            "loan_payment(principal, yearly_rate_percent, months) = monthly payment, "
+            "compound(principal, yearly_rate_percent, years) = balance with monthly compounding."),
+        "parameters": {"type": "object", "properties": {
+            "expression": {"type": "string", "description": "The math to work out"}}, "required": ["expression"]},
+    },
+}, {
+    "type": "function",
+    "function": {
+        "name": "convert",
+        "description": (
+            "Convert units or time zones exactly. Units: length (mm cm m km in ft yd mi), weight (mg g kg oz lb "
+            "stone), volume and cooking (ml l tsp tbsp fl oz cup pint quart gallon), temperature (C F K), area "
+            "(sq ft, sq m, acre, hectare), speed (mph km/h m/s knots), time, data (KB MB GB TB), energy "
+            "(calories kJ kWh), mpg / km/l. Time zones: value is a time like '3:00 PM' or 'tomorrow 9am', "
+            "from/to are places or zones like Eastern, Pacific, London, Tokyo, UTC, Europe/Paris."),
+        "parameters": {"type": "object", "properties": {
+            "value": {"type": "string", "description": "A number (or a time, for time zones)"},
+            "from_unit": {"type": "string"}, "to_unit": {"type": "string"}},
+            "required": ["value", "from_unit", "to_unit"]},
+    },
+}, {
+    "type": "function",
+    "function": {
+        "name": "date_difference",
+        "description": (
+            "Exact time between two dates or times: years/months/days, total days and weeks, business days, "
+            "or hours and minutes. Use for ages (start = birth date), 'how long until/since', 'how many days "
+            "between'. Dates can be 2026-12-11, December 11, 2026, today, tomorrow, next Friday, Christmas, "
+            "Thanksgiving 2027, '9:30 AM', 'today 5:15 PM'. end defaults to today."),
+        "parameters": {"type": "object", "properties": {
+            "start": {"type": "string"}, "end": {"type": "string", "description": "Default: today"}},
+            "required": ["start"]},
+    },
+}, {
+    "type": "function",
+    "function": {
+        "name": "date_add",
+        "description": (
+            "The date (and time) a given amount before or after another, with its weekday. Use negative numbers "
+            "for 'before'. Use for deadlines ('60 days before July 31, 2027'), 'what day is 90 days from now', "
+            "'10 business days from today' (skips weekends and U.S. federal holidays), or a time plus hours."),
+        "parameters": {"type": "object", "properties": {
+            "date": {"type": "string", "description": "Start: a date, 'today', or a time like 'today 9:30 AM'"},
+            "days": {"type": "integer"}, "weeks": {"type": "integer"}, "months": {"type": "integer"},
+            "years": {"type": "integer"}, "hours": {"type": "number"}, "minutes": {"type": "number"},
+            "business_days": {"type": "integer"}}, "required": ["date"]},
+    },
+}]
+
+
 def tools():
-    t = [{
+    t = [dict(d) for d in MATH_TOOL_DEFS] + [{
         "type": "function",
         "function": {
             "name": "fetch_page",
@@ -548,7 +1121,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r12"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-11 r14"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -645,7 +1218,7 @@ def to_model_messages(history, opts):
     if opts["tools"]:
         sites = trusted_sites()
         web = (WEB_ON if SEARCH_KEY else WEB_PAGES) + (SITES % "\n".join(sites) if sites else
-                                                        ("" if SEARCH_KEY else NO_SITES))
+                                                        ("" if SEARCH_KEY else NO_SITES)) + MATH_TOOLS
     else:
         web = WEB_NONE
     system = SYSTEM.format(today=date.today().strftime("%A, %B %d, %Y"),
@@ -956,7 +1529,13 @@ def run_chat(history, opts):
                 except ValueError:
                     args = {}
             try:
-                if name == "web_search" and args.get("query"):
+                math_result = tool_result(name, args) if name in ("calculate", "convert", "date_difference",
+                                                                  "date_add") else None
+                if math_result is not None:
+                    result = math_result
+                    yield event({"type": "status", "text": ("Calculated: " if name == "calculate" else
+                                                            "Worked out: ") + result})
+                elif name == "web_search" and args.get("query"):
                     q = str(args["query"])[:200]
                     yield event({"type": "status", "text": "Searching: " + q})
                     results = web_search(q)
