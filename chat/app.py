@@ -494,11 +494,13 @@ SITES = ("Good websites for new information are listed below. Open them with fet
          "has {query}, replace it with your search words joined by + (for example Harbor+painting). For news, "
          "weather, recent events, or facts you aren't sure of, read one of these sites instead of saying you "
          "can't look it up or guessing:\n%s\n")
-MATH_TOOLS = ("Never do arithmetic, unit conversions or date math in your head, even simple ones: call a tool and use its "
-    "result exactly. calculate: any sum, total, fee, tip, tax, discount, percentage or average. convert: units, "
-    "cooking measures, temperatures and time zones. date_difference: ages, how long since or until, days between "
-    "dates. date_add: deadlines, 'what date is N days/business days from X', the weekday of a date. Today's date is "
-    "already known to the tools. If a tool says it couldn't work something out, fix the input and try once more. ")
+MATH_TOOLS = (
+    "Never do arithmetic, unit conversions or date math in your head, even simple ones, and never count days by "
+    "hand. Call a tool and answer with its result: calculate for sums, totals, tips, tax, discounts, percentages, "
+    "averages and loans; convert for ANY units, cooking measures, temperatures and time zones (e.g. tablespoons in "
+    "a cup = convert 1 cup to tbsp); date_math for ANY question about dates, ages, deadlines, days until or "
+    "between, business days or weekdays (pass the question in plain words). The tool is always right: if its "
+    "result differs from what you expected, use the tool's result, and don't add dates or numbers it didn't give. ")
 WEB_NONE = "You can't use the internet, but pages and files the user shares are included in their message. "
 VISION_ON = ("You CAN see pictures: when the user attaches photos or screenshots, the images themselves are "
              "part of their message. Look at them and describe or answer about what you see. Never say you can't "
@@ -763,7 +765,7 @@ def calculate_number(value):
 # ---- dates and times
 
 DATE_FORMATS = ("%Y-%m-%d", "%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y", "%d %B %Y", "%A, %B %d, %Y",
-                "%m/%d/%Y", "%m/%d/%y", "%B %d", "%b %d", "%B %Y", "%Y")
+                "%m/%d/%Y", "%m/%d/%y", "%B %d", "%b %d", "%d %B", "%d %b", "%B %Y", "%Y")
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
@@ -807,7 +809,7 @@ def named_days(y):
     }
 
 
-DAY_ALIASES = {"new year": "new year's day", "new years": "new year's day", "new years day": "new year's day",
+DAY_ALIASES = {"4 july": "independence day", "july 4": "independence day", "25 december": "christmas","new year": "new year's day", "new years": "new year's day", "new years day": "new year's day",
                "mlk day": "martin luther king jr. day", "martin luther king day": "martin luther king jr. day",
                "presidents day": "presidents' day", "valentines day": "valentine's day", "valentines": "valentine's day",
                "st patricks day": "st. patrick's day", "easter sunday": "easter", "mothers day": "mother's day",
@@ -849,9 +851,15 @@ def parse_when(text):
     """A date and/or time from everyday words: 2026-12-11, December 11, 2026, 12/11/2026, today, tomorrow,
     next Tuesday, last Friday, in 3 weeks, 10 days ago, Christmas, Thanksgiving 2027, 3:30 PM, noon,
     'tomorrow at 9am', 'Friday 5pm'. Returns a datetime (time 00:00 if none given)."""
-    raw = str(text if text is not None else "today").strip()
+    raw = str(text if text is not None else "today").replace("+", " ").strip()
     t = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", raw.lower()).replace(",", " ,").strip()
     t = re.sub(r"\s+", " ", t).replace(" ,", ",")
+    t = re.sub(r"\b(\d{1,2}) of (?=[a-z])", r"\1 ", t)                   # 4th of july -> 4 july
+    shift = 0
+    m = re.search(r"\s*\b(next|last|this) year$", t)
+    if m and m.start() > 0:
+        shift = {"next": 1, "last": -1, "this": 0}[m.group(1)]
+        t = t[:m.start()].strip()
     clock = None
     m = re.search(r"(?:\bat\s+)?\b(noon|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\d{1,2}:\d{2})$", t)
     if m:
@@ -901,7 +909,7 @@ def parse_when(text):
                 p = datetime.strptime(cleaned.title() if "%B" in f or "%b" in f or "%A" in f else cleaned, f).date()
             except ValueError:
                 continue
-            if f in ("%B %d", "%b %d"):
+            if f in ("%B %d", "%b %d", "%d %B", "%d %b"):
                 p = p.replace(year=today.year)
             d = p
             break
@@ -910,6 +918,15 @@ def parse_when(text):
             d = today
         else:
             raise ValueError("couldn't read the date \"%s\" (try YYYY-MM-DD)" % raw)
+    if shift:
+        name = DAY_ALIASES.get(t, t)
+        if name in named_days(2000):
+            d = named_days(date.today().year + shift)[name][0]
+        else:
+            try:
+                d = d.replace(year=date.today().year + shift)
+            except ValueError:
+                d = d.replace(year=date.today().year + shift, day=28)
     return datetime.combine(d, clock or _time(0, 0))
 
 
@@ -1002,6 +1019,167 @@ def date_add(day, days=0, weeks=0, months=0, years=0, hours=0, minutes=0, busine
     return "%s %s is %s." % (_say(d, timed), change, _say(r, timed))
 
 
+DATE_UNITS = r"(business days?|working days?|weekdays?|days?|weeks?|months?|years?|hours?|minutes?)"
+
+
+_MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|"
+        r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_DATE_PATTERNS = [
+    r"\b\d{4}-\d{1,2}-\d{1,2}\b(?:\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))?",
+    r"\b\d{1,2}/\d{1,2}/\d{2,4}\b",
+    r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?" + _MON + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b",
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MON + r"(?:,?\s+\d{4})?\b",
+    r"\b" + _MON + r"\s+\d{4}\b",
+    r"\b(?:today|tomorrow|yesterday|(?:next|last|this|coming)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
+    r"\b(?:in\s+\d+\s+(?:days?|weeks?|months?|years?)|\d+\s+(?:days?|weeks?|months?|years?)\s+ago)\b",
+]
+
+
+def _find_dates(text):
+    """Date phrases anywhere in a sentence, in order: 'July 31, 2027', '11/19/1998', 'Christmas 2027',
+    'next Friday'... A bare year (1998) only if nothing else is found."""
+    low = text.lower()
+    names = sorted(set(list(named_days(2000)) + list(DAY_ALIASES)), key=len, reverse=True)
+    pats = _DATE_PATTERNS + [r"\b(?:%s)(?:\s+\d{4})?(?![\w'])" % "|".join(re.escape(n) for n in names)]
+    spans = []
+    for p in pats:
+        for m in re.finditer(p, low):
+            if not any(m.start() < e and m.end() > s0 for s0, e in spans):
+                spans.append((m.start(), m.end()))
+    if not spans:
+        spans = [(m.start(), m.end()) for m in re.finditer(r"\b(?:18|19|20)\d{2}\b", low)]
+    out = []
+    for a, b in sorted(spans):
+        frag = low[a:b]
+        try:
+            parse_when(frag)
+            out.append(frag)
+        except ValueError:
+            pass
+    return out
+
+
+def _clean_date(t):
+    t = re.sub(r"^(?:on|in|at|is|the|of)\s+", "", t.strip(" ?.!,"), flags=re.I)
+    t = re.sub(r"\s+(?:is|was|will be|falls?|this year|left|from now|remaining)$", "", t, flags=re.I)
+    t = t.strip(" ?.!,") or "today"
+    try:
+        parse_when(t)
+        return t
+    except ValueError:
+        found = _find_dates(t)              # a date inside a longer phrase: "my lease ends on July 31, 2027"
+        if found:
+            return found[-1]
+        raise
+
+
+def date_math(query):
+    """A date question in plain words, answered by code: '60 days before July 31, 2027', 'business days
+    until Christmas', 'how old is someone born November 19 1998', 'days between March 1 and June 15',
+    'what day of the week is July 4, 2027', '10 business days from today', 'weeks since January 1'."""
+    q = re.sub(r"\s+", " ", str(query or "").replace("+", " ")).strip(" ?.!")
+    low = q.lower()
+    want_business = bool(re.search(r"\b(business|working|week) ?days?\b", low))
+
+    unit_asked = re.search(r"\bhow many (days|weeks|months|years|hours|minutes)\b", low) or \
+        re.search(r"\b(days|weeks|hours|minutes)\s+(?:until|till|til|since|between|from|left|to|before|remain)", low)
+
+    def lead_diff(a, b):
+        out = date_difference(a, b)
+        if unit_asked and not want_business:
+            u = unit_asked.group(1)
+            x, y = parse_when(a), parse_when(b)
+            secs = abs((y - x).total_seconds())
+            per = {"days": 86400, "weeks": 604800, "hours": 3600, "minutes": 60}.get(u)
+            if per:
+                v = secs / per
+                txt = "{:,}".format(int(v)) if v == int(v) else "{:,.1f}".format(v)
+                return "Answer: %s %s. Details: %s" % (txt, u, out)
+        if want_business:
+            m = re.search(r"Business days[^:]*: ([\d,]+)", out)
+            if m:
+                return "Answer: %s business days (Monday-Friday, skipping U.S. federal holidays). Details: %s" % (
+                    m.group(1), out)
+        m = re.search(r": (.+?)(?: \(|\. Business)", out)
+        return "Answer: %s. Details: %s" % (m.group(1) if m else "see details", out)
+
+    # N units before/after/from a date ("in 3 weeks", "10 business days from today", "5 days ago")
+    found = None
+    m = re.search(r"(-?\d+(?:\.\d+)?)\s+" + DATE_UNITS + r"\s+(before|after|from|prior to|past|ago)\b\s*(.*)$", low)
+    if m:
+        found = (m.group(1), m.group(2), m.group(3), m.group(4))
+    else:
+        m = re.search(r"^(.*?)\s*(plus|minus|\+|-)\s*(\d+(?:\.\d+)?)\s+" + DATE_UNITS + r"$", low)
+        if m:
+            found = (m.group(3), m.group(4), "after" if m.group(2) in ("plus", "+") else "before", m.group(1))
+        else:
+            m = re.search(r"\bin\s+(\d+(?:\.\d+)?)\s+" + DATE_UNITS + r"\b", low)
+            if m:
+                found = (m.group(1), m.group(2), "after", "today")
+    if found:
+        n, unit, direction, base = found
+        base = "today" if direction == "ago" else _clean_date(base or "today")
+        n = float(n) * (-1 if direction in ("before", "prior to", "ago") else 1)
+        unit = re.sub(r"s$", "", unit)
+        kw = {"business day": "business_days", "working day": "business_days", "weekday": "business_days",
+              "day": "days", "week": "weeks", "month": "months", "year": "years", "hour": "hours",
+              "minute": "minutes"}[unit]
+        if kw not in ("hours", "minutes"):
+            n = int(n)
+        out = date_add(base, **{kw: n})
+        return "Answer: %s Details: %s" % (out.rsplit(" is ", 1)[-1], out)
+
+    # a notice period or deadline stated apart from its date: "ends July 31, 2027 ... 60 days notice"
+    m = re.search(r"(\d+)\s*-?\s*" + DATE_UNITS + r"(?:'s?)?\s+(?:of\s+)?(?:written\s+)?(notice|warning|in advance|ahead|"
+                  r"prior|before|beforehand|after|later|afterwards|following|grace)", low)
+    dates = _find_dates(low)
+    if m and len(dates) == 1:
+        n, unit, word = int(m.group(1)), re.sub(r"s$", "", m.group(2)), m.group(3)
+        sign = 1 if word in ("after", "later", "afterwards", "following", "grace") else -1
+        kw = {"business day": "business_days", "working day": "business_days", "weekday": "business_days",
+              "day": "days", "week": "weeks", "month": "months", "year": "years"}.get(unit, "days")
+        out = date_add(dates[0], **{kw: sign * n})
+        return "Answer: %s Details: %s" % (out.rsplit(" is ", 1)[-1], out)
+
+    # age
+    if re.search(r"\b(born|how old|age|birthday)\b", low):
+        m = re.search(r"\bborn\s+(?:on\s+|in\s+)?(.+?)(?:\s+(?:be|is|am|are|turn|now|today)\b.*)?$", low) or \
+            re.search(r"\b(?:birthday|age)\s+(?:is\s+|of\s+)?(.+)$", low)
+        found = _find_dates(low)
+        if m or found:
+            try:
+                born = _clean_date(m.group(1)) if m else found[0]
+            except ValueError:
+                if not found:
+                    raise
+                born = found[0]
+            out = date_difference(born, "today")
+            age = re.search(r"is (\d+) years old", out)
+            extra = re.search(r"Only a year was given.*$", out)
+            return "Answer: %s years old. Details: %s" % (age.group(1) if age else "under 1", out) if not extra \
+                else "Answer: %s Details: %s" % (extra.group(0), out)
+
+    # between two dates
+    m = re.search(r"\bbetween\s+(.+?)\s+and\s+(.+)$", low) or re.search(r"\bfrom\s+(.+?)\s+(?:to|until|till|through)\s+(.+)$", low)
+    if m:
+        return lead_diff(_clean_date(m.group(1)), _clean_date(m.group(2)))
+    # since / until
+    m = re.search(r"\bsince\s+(.+)$", low)
+    if m:
+        return lead_diff(_clean_date(m.group(1)), "today")
+    m = re.search(r"\b(?:until|till|til|before|to)\s+(.+)$", low)
+    if m and re.search(r"\b(how (long|many|much)|days?|weeks?|months?|left|remain)", low):
+        return lead_diff("today", _clean_date(m.group(1)))
+    # what day of the week / when is
+    m = re.search(r"\b(?:what day(?: of the week)?|which day|when|what date)\s+(?:is|was|will be|does|did)?\s*(.+?)(?:\s+(?:fall|land)(?:s)?(?: on)?)?$", low)
+    target = _clean_date(m.group(1)) if m else _clean_date(low)
+    d = parse_when(target)
+    days = (d.date() - date.today()).days
+    rel = "today" if days == 0 else ("in %s day%s" % ("{:,}".format(days), "" if days == 1 else "s") if days > 0
+                                     else "%s day%s ago" % ("{:,}".format(-days), "" if days == -1 else "s"))
+    return "Answer: %s (%s)." % (_say(d, False), rel)
+
+
 def tool_result(name, args):
     """Run one of the math tools for the model; errors come back as text it can act on."""
     try:
@@ -1009,6 +1187,8 @@ def tool_result(name, args):
             return calculate(args.get("expression", ""))
         if name == "convert":
             return convert(args.get("value", ""), args.get("from_unit", ""), args.get("to_unit", ""))
+        if name == "date_math":
+            return date_math(args.get("question") or args.get("query") or "")
         if name == "date_difference":
             return date_difference(args.get("start"), args.get("end") or "today")
         if name == "date_add":
@@ -1039,7 +1219,8 @@ MATH_TOOL_DEFS = [{
     "function": {
         "name": "convert",
         "description": (
-            "Convert units or time zones exactly. Units: length (mm cm m km in ft yd mi), weight (mg g kg oz lb "
+            "Convert units or time zones exactly. ALWAYS use this for any unit question (never calculate with "
+            "your own conversion factors): 'tablespoons in a cup' = convert 1 cup to tbsp. Units: length (mm cm m km in ft yd mi), weight (mg g kg oz lb "
             "stone), volume and cooking (ml l tsp tbsp fl oz cup pint quart gallon), temperature (C F K), area "
             "(sq ft, sq m, acre, hectare), speed (mph km/h m/s knots), time, data (KB MB GB TB), energy "
             "(calories kJ kWh), mpg / km/l. Time zones: value is a time like '3:00 PM' or 'tomorrow 9am', "
@@ -1052,29 +1233,16 @@ MATH_TOOL_DEFS = [{
 }, {
     "type": "function",
     "function": {
-        "name": "date_difference",
+        "name": "date_math",
         "description": (
-            "Exact time between two dates or times: years/months/days, total days and weeks, business days, "
-            "or hours and minutes. Use for ages (start = birth date), 'how long until/since', 'how many days "
-            "between'. Dates can be 2026-12-11, December 11, 2026, today, tomorrow, next Friday, Christmas, "
-            "Thanksgiving 2027, '9:30 AM', 'today 5:15 PM'. end defaults to today."),
+            "Answers ANY date question exactly. Pass the question in plain words, for example: "
+            "'60 days before July 31, 2027' | 'business days until Christmas' | 'how old is someone born "
+            "November 19, 1998' | 'days between March 1, 2027 and June 15, 2027' | 'what day of the week is "
+            "July 4, 2027' | '10 business days from today' | 'weeks since January 1' | '3 weeks from next Friday' "
+            "| 'today 9:30 AM plus 2.5 hours'. Knows today's date and U.S. holidays. Reply with its Answer."),
         "parameters": {"type": "object", "properties": {
-            "start": {"type": "string"}, "end": {"type": "string", "description": "Default: today"}},
-            "required": ["start"]},
-    },
-}, {
-    "type": "function",
-    "function": {
-        "name": "date_add",
-        "description": (
-            "The date (and time) a given amount before or after another, with its weekday. Use negative numbers "
-            "for 'before'. Use for deadlines ('60 days before July 31, 2027'), 'what day is 90 days from now', "
-            "'10 business days from today' (skips weekends and U.S. federal holidays), or a time plus hours."),
-        "parameters": {"type": "object", "properties": {
-            "date": {"type": "string", "description": "Start: a date, 'today', or a time like 'today 9:30 AM'"},
-            "days": {"type": "integer"}, "weeks": {"type": "integer"}, "months": {"type": "integer"},
-            "years": {"type": "integer"}, "hours": {"type": "number"}, "minutes": {"type": "number"},
-            "business_days": {"type": "integer"}}, "required": ["date"]},
+            "question": {"type": "string", "description": "The date question, in plain words"}},
+            "required": ["question"]},
     },
 }]
 
@@ -1121,7 +1289,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r14"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-11 r15"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -1529,8 +1697,8 @@ def run_chat(history, opts):
                 except ValueError:
                     args = {}
             try:
-                math_result = tool_result(name, args) if name in ("calculate", "convert", "date_difference",
-                                                                  "date_add") else None
+                math_result = tool_result(name, args) if name in ("calculate", "convert", "date_math",
+                                                                  "date_difference", "date_add") else None
                 if math_result is not None:
                     result = math_result
                     yield event({"type": "status", "text": ("Calculated: " if name == "calculate" else
