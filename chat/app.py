@@ -254,15 +254,26 @@ def wikipedia_search(url, missing=False):
         except (ValueError, KeyError, TypeError):
             return []
 
+    # Plain search plus a search of page titles (across the wiki's sections, like Wikibooks'
+    # Cookbook:), then the title sharing the most words with what was asked for wins.
+    skip_ns = ("File:", "Category:", "User:", "Talk:", "Template:", "Help:", "Special:", "Module:", "Portal talk:",
+               "Wikibooks:", "Wikipedia:", "Wikivoyage:", "MediaWiki:", "Draft:", "Media:")
+    words = [w for w in re.findall(r"\w+", q) if len(w) > 2 and w.lower() not in
+             ("recipe", "recipes", "how", "make", "the", "and", "for", "wikibooks", "wikipedia", "page", "article")]
+    plain = search(q, False)
+    titled = search(" ".join("intitle:" + w for w in words), True) if words else []
+    if not titled and len(words) > 1:
+        longest = sorted(words, key=len, reverse=True)[:2]
+        titled = search(" ".join("intitle:" + w for w in longest), True)
     titles = []
-    if prefix:      # a page in a section like Wikibooks' Cookbook: search titles in that section
-        words = [w for w in re.findall(r"\w+", q) if len(w) > 2]
-        titles = [t for t in search(" ".join("intitle:" + w for w in words), True) if t.startswith(prefix + ":")]
-        if not titles and len(words) > 1:
-            titles = [t for t in search(" ".join("intitle:" + w for w in words[-1:]), True)
-                      if t.startswith(prefix + ":")]
-    if not titles:
-        titles = [t for t in search(q, False) if not t.startswith("File:")][:5]
+    for t in plain + titled:
+        if t not in titles and not t.startswith(skip_ns) and " talk:" not in t:
+            titles.append(t)
+    if prefix and any(t.startswith(prefix + ":") for t in titles):
+        titles = [t for t in titles if t.startswith(prefix + ":")]
+    want = _stems(" ".join(words))
+    order = {t: i for i, t in enumerate(titles)}
+    titles = sorted(titles, key=lambda t: (-len(want & _stems(t)), order[t]))[:5]
     if not titles:
         raise FetchError("Wikipedia has no article matching \"%s\"." % q)
     note = ("[%sSearched %s for \"%s\". Top matches: %s. Showing the top match, \"%s\". If it's the wrong "
@@ -537,7 +548,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r11"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-11 r12"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
