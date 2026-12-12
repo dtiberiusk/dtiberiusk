@@ -402,6 +402,7 @@
     const TEXT_EXT = /\.(txt|md|csv|tsv|json|html?|xml|log|ini|cfg|conf|ya?ml|toml|py|m?js|ts|css|sh|bat|ps1|c|h|cpp|java|go|rs|sql)$/i;
 
     function charLimit() { return Math.round(currentCtx() * 1.6); }
+    const FILE_MAX = 400000;   // characters of a file sent to sbox
 
     function renderChips() {
       chipsEl.innerHTML = '';
@@ -489,15 +490,18 @@
         if (!a.busy) continue;
         try {
           if (isImage) Object.assign(a, await shrinkImage(file));
-          else if (isPdf) Object.assign(a, await pdfText(file, charLimit()));
+          else if (isPdf) Object.assign(a, await pdfText(file, FILE_MAX));
           else {
             const text = await file.slice(0, 4 * 1024 * 1024).text();
             a.text = text;
             a.sub = Math.max(1, Math.round(text.length / 1000)) + 'K characters';
           }
-          if (a.text && a.text.length > charLimit()) {
-            a.text = a.text.slice(0, charLimit());
-            a.sub = (a.sub ? a.sub + ', ' : '') + 'only the start fits';
+          // Long files are sent whole (up to FILE_MAX); sbox picks the parts that fit each question
+          if (a.text && a.text.length > FILE_MAX) {
+            a.text = a.text.slice(0, FILE_MAX);
+            a.sub = (a.sub ? a.sub + ', ' : '') + 'only the first 400K used';
+          } else if (a.text && a.text.length > charLimit()) {
+            a.sub = (a.sub ? a.sub + ', ' : '') + 'long: uses the parts that fit each question';
           }
         } catch (e) {
           a.error = e.message || 'couldn\'t read it';

@@ -218,6 +218,64 @@ BLOCK_TAGS = {"p", "div", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4
               "blockquote", "pre", "dd", "dt", "dl", "figcaption", "caption", "article", "main", "hr", "address"}
 
 
+WIKI_HOSTS = (".wikipedia.org", ".wikibooks.org", ".wikivoyage.org", ".wiktionary.org", ".wikiquote.org",
+              ".wikisource.org")
+
+
+def wikipedia_search(url, missing=False):
+    """If url is a search on Wikipedia (or Wikibooks, Wikivoyage...), or with missing=True an article
+    address there that doesn't exist (a guessed title), find the best-matching article with the
+    wiki's search API and return (article url, note about the search); otherwise None. A small model
+    given a results list tends to answer from the snippets (or memory) instead of opening the
+    article, and after one wrong guess at an address it tends to give up."""
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    if not host.endswith(WIKI_HOSTS):
+        return None
+    from urllib.parse import parse_qs, unquote
+    prefix = ""
+    if missing and parts.path.startswith("/wiki/"):
+        q = unquote(parts.path[6:]).replace("_", " ")
+        m = re.match(r"^([A-Z][a-z]+):(.*)", q)               # Cookbook:Pancake -> section "Cookbook"
+        if m:
+            prefix, q = m.group(1), m.group(2)
+        q = q.strip()
+    else:
+        q = (parse_qs(parts.query).get("search") or [""])[0].strip()
+        if not ("Special:Search" in parts.path or parts.path.endswith("index.php")):
+            return None
+    if not q:
+        return None
+    def search(query, everywhere):
+        _, _, text = fetch_page("https://%s/w/api.php?action=query&list=search&srlimit=10&format=json%s&srsearch=%s"
+                                % (host, "&srnamespace=*" if everywhere else "", quote_plus(query)), 200000)
+        try:
+            return [r["title"] for r in json.loads(text)["query"]["search"]]
+        except (ValueError, KeyError, TypeError):
+            return []
+
+    titles = []
+    if prefix:      # a page in a section like Wikibooks' Cookbook: search titles in that section
+        words = [w for w in re.findall(r"\w+", q) if len(w) > 2]
+        titles = [t for t in search(" ".join("intitle:" + w for w in words), True) if t.startswith(prefix + ":")]
+        if not titles and len(words) > 1:
+            titles = [t for t in search(" ".join("intitle:" + w for w in words[-1:]), True)
+                      if t.startswith(prefix + ":")]
+    if not titles:
+        titles = [t for t in search(q, False) if not t.startswith("File:")][:5]
+    if not titles:
+        raise FetchError("Wikipedia has no article matching \"%s\"." % q)
+    note = ("[%sSearched %s for \"%s\". Top matches: %s. Showing the top match, \"%s\". If it's the wrong "
+            "article, open another one with fetch_page.]\n"
+            % ("The address asked for doesn't exist. " if missing else "", host, q, "; ".join(titles), titles[0]))
+    return "https://%s/wiki/%s" % (host, quote_plus(titles[0].replace(" ", "_"), safe="_()',:")), note
+
+
+def unquote_title(url):
+    from urllib.parse import unquote
+    return unquote(url.rsplit("/", 1)[-1]).replace("_", " ")
+
+
 def html_text(node):
     """Readable text: one line per paragraph, heading, list item or table row. Links, bold text and
     the like stay inside their sentence (a plain get_text("\\n") breaks the line at every link)."""
@@ -410,7 +468,10 @@ SYSTEM = (
     "Never make up facts, numbers or what a page says: if a page couldn't be read, tell the user that. "
     "Only give numbers that appear in the sources or the conversation; don't work out new figures (counts, "
     "totals, breakdowns) unless the user asks for a calculation, and if the source doesn't say, say so. "
-    "Write math as plain text, never LaTeX."
+    "Write math as plain text, never LaTeX. "
+    "When you answer from an attached file or a web page (rules, terms, deadlines, fees, instructions, facts), "
+    "first quote the exact sentence or sentences you rely on, in quotation marks, then give your answer, and make "
+    "sure your answer matches what the quote says."
 )
 WEB_ON = ("You DO have internet access through your tools: call web_search for news, today's events, "
           "prices, weather, sports, new releases, or anything that may have changed recently, and "
@@ -476,7 +537,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r8"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-11 r11"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -654,8 +715,9 @@ def clean_history(raw, opts):
                         continue
                     kind = p.get("kind") if p.get("kind") in ("search", "file") else "page"
                     text = str(p["text"])
-                    if len(text) > limit:
-                        text = text[:limit] + "\n[... cut off here to fit ...]"
+                    cap = 400000 if kind == "file" else limit     # long files are trimmed per question later
+                    if len(text) > cap:
+                        text = text[:cap] + "\n[... cut off here to fit ...]"
                     msg["pages"].append({"url": str(p.get("url", ""))[:500],
                                          "title": str(p.get("title", ""))[:150], "text": text, "kind": kind,
                                          "shared": bool(p.get("shared"))})
@@ -781,8 +843,8 @@ def run_chat(history, opts):
     # Shortcut: weather questions get the forecast right away, written by code from wttr.in's data
     # (a small model often skips looking it up, then guesses).
     wq = last["content"].strip()
-    if not links and len(wq) < 200 and WEATHER_Q.search(wq) and not any(
-            p.get("kind") == "weather" for p in last.get("pages", [])):
+    if not links and not last.get("images") and len(wq) < 200 and WEATHER_Q.search(wq) and not any(
+            p.get("kind") in ("weather", "file") for p in last.get("pages", [])):
         m = WEATHER_PLACE.search(wq)
         place = m.group(1).strip(" ,") if m else ""
         if place.lower() in ("here", "my area", "home", "falls church", "falls church, va", "falls church va"):
@@ -825,6 +887,13 @@ def run_chat(history, opts):
             yield event(dict(type="page", request_url=q, **page))
         except FetchError as e:
             yield event({"type": "status", "text": str(e)})
+
+    # Long attached files: give the model the opening plus the parts that fit this question
+    for m in history:
+        for p in m.get("pages") or []:
+            if p.get("kind") == "file" and len(p.get("text", "")) > limit:
+                p["text"] = focus(p["text"], last["content"] + " " + last["content"] + " " + m.get("content", ""),
+                                  limit)
 
     # Pages the model opened earlier were trimmed to the question asked then; trim them again for
     # this question (from the full copy kept on sbox), so follow-up questions see the right parts.
@@ -889,7 +958,20 @@ def run_chat(history, opts):
                     yield event({"type": "status", "text": "Reading " + host_of(url)})
                     # read the whole page (up to 400,000 characters) and keep it on sbox; the model gets
                     # the parts that fit the question (about 10,000 characters at 16K memory, 5,000 at 8K)
-                    final, title, ptext = fetch_page(url, 400000)
+                    found = wikipedia_search(url)
+                    if not found:
+                        try:
+                            final, title, ptext = fetch_page(url, 400000)
+                        except FetchError as e:
+                            # a guessed wiki address that doesn't exist: search the wiki for it instead
+                            found = wikipedia_search(url, missing=True) if "404" in str(e) else None
+                            if not found:
+                                raise
+                    if found:
+                        yield event({"type": "status", "text": "Searched %s; opening %s" % (
+                            host_of(found[0]), unquote_title(found[0]))})
+                        final, title, ptext = fetch_page(found[0], 400000)
+                        ptext = found[1] + ptext
                     remember_page(final, ptext)
                     ptext = focus(ptext, last["content"], page_budget)
                     add_source(title, final)

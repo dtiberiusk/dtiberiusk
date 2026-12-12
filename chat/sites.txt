@@ -20,7 +20,6 @@ https://nominatim.openstreetmap.org/search?q={query}&format=json&limit=3 | Find 
 https://en.wikipedia.org/wiki/Portal:Current_events | Summary of recent world news, day by day
 https://lite.cnn.com/ | Today's news headlines (text-only CNN)
 https://feeds.bbci.co.uk/news/rss.xml | Latest BBC world news headlines with short summaries
-https://www.theguardian.com/world/rss | Latest world news with summaries (The Guardian)
 https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml | Top New York Times headlines with summaries
 https://news.ycombinator.com/ | Technology and programming news
 
