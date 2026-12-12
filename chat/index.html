@@ -1124,7 +1124,19 @@
     }
     input.addEventListener('input', resize);
     input.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        // While an answer is coming, Enter does nothing (your next message waits in the box); only the Stop button stops it
+        if (busy) {
+          const was = stateText.textContent;
+          if (!was.startsWith('Still answering')) {
+            stateText.textContent = 'Still answering: press Enter when it finishes, or click Stop';
+            setTimeout(() => { stateText.textContent = was; }, 3000);
+          }
+          return;
+        }
+        form.requestSubmit();
+      }
     });
     form.addEventListener('submit', e => {
       e.preventDefault();
