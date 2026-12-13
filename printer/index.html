@@ -72,6 +72,23 @@
     #stage .empty { opacity: 0.7; text-align: center; padding: 1rem; }
     .nav { display: flex; align-items: center; justify-content: center; gap: 1rem; }
     #msg { min-height: 1.4em; font-weight: 600; }
+
+    /* Checklist */
+    .headingField { display: block; font-weight: 700; margin-bottom: 0.6rem; }
+    .headingField input { display: block; width: 100%; margin-top: 0.3rem; font-size: 1.1rem; font-weight: 600; }
+    .addRow { display: flex; gap: 0.5rem; }
+    .addRow input { flex: 1; min-width: 0; }
+    #listItems { list-style: none; margin: 0.5rem 0; padding: 0; }
+    #listItems li { display: flex; align-items: center; gap: 0.5rem; padding: 0.1rem 0; }
+    #listItems li::before { content: ""; flex: none; width: 0.75rem; height: 0.75rem; border: 0.12rem solid #1a2a5e; }
+    #listItems li input { flex: 1; min-width: 0; border-color: transparent; background: transparent; }
+    #listItems li input:focus { border-color: #1a2a5e; background: #fff; outline: none; }
+    #listItems li button { padding: 0 0.45em; }
+    #listEmpty { margin: 0.5rem 0; }
+    .paperNote { border: 0.15rem solid #1a2a5e; background: #fff3c4; padding: 0.5rem 0.7rem; margin: 0.6rem 0 0.4rem; }
+    .paperNote.flash { animation: paperFlash 0.8s ease 2; }
+    @keyframes paperFlash { 50% { background: #ffd75e; } }
+    label.row.strong { font-weight: 700; }
     [hidden] { display: none !important; }
 
     @media (max-width: 50rem) {
@@ -95,6 +112,7 @@
       <div class="tabs">
         <button id="tabFiles" class="on">Files</button>
         <button id="tabText">Type text</button>
+        <button id="tabList">Checklist</button>
       </div>
 
       <!-- Files -->
@@ -112,7 +130,31 @@
         <div class="links"><a id="saveTxt">Save as .txt</a></div>
       </div>
 
-      <fieldset>
+      <!-- Checklist: prints on a 5 × 7 card with a checkbox per item -->
+      <div id="paneList" hidden>
+        <label class="headingField">List heading
+          <input type="text" id="listTitle" placeholder="e.g. Groceries, Packing, To do" maxlength="40">
+        </label>
+        <div class="addRow">
+          <input type="text" id="listNew" placeholder="Add an item, then press Enter" maxlength="80" autocomplete="off">
+          <button id="listAdd">Add</button>
+        </div>
+        <p class="small">Paste a list to add every line at once.</p>
+        <ul id="listItems"></ul>
+        <p id="listEmpty" class="small">No items yet.</p>
+        <div class="links"><a id="listSort">Sort A–Z</a><a id="listClear">Clear list</a></div>
+        <label class="row">Date on the card <input type="checkbox" id="listDate" checked></label>
+        <label class="row">Blank lines
+          <select id="listBlanks">
+            <option>0</option><option>1</option><option>2</option><option>3</option><option>4</option>
+            <option>5</option><option>6</option><option>8</option><option>10</option>
+          </select>
+        </label>
+        <div class="paperNote" id="listNote"><strong>Load 5 × 7 paper first.</strong> The list prints on a 5 × 7 card, so put 5 × 7 paper in the printer before you press Print.</div>
+        <label class="row strong">5 × 7 paper is loaded <input type="checkbox" id="listLoaded"></label>
+      </div>
+
+      <fieldset id="paperSet">
         <legend>Paper</legend>
         <label class="row">Size
           <select id="size">
@@ -187,7 +229,7 @@
       wasmUrl: new URL("../tools/lib/pdfjs/wasm/", import.meta.url).href,
       iccUrl: new URL("../tools/lib/pdfjs/iccs/", import.meta.url).href,
     };
-    const { PDFDocument, StandardFonts, degrees } = PDFLib;
+    const { PDFDocument, StandardFonts, degrees, rgb } = PDFLib;
     const PT = 72;   // PDF points per inch
 
     // Paper sizes, always portrait (width <= height). "media" is what app.py expects.
@@ -205,7 +247,8 @@
     const $ = id => document.getElementById(id);
     const msg = t => { $("msg").textContent = t; };
 
-    let mode = "files";          // "files" or "text"
+    let mode = "files";          // "files", "text" or "list"
+    const sizeKey = () => mode === "list" ? "5x7" : $("size").value;   // the checklist is always 5 × 7
     let files = [];              // File objects, printed in this order
     let built = null;            // { bytes, pages } of the prepared PDF
     let previewDoc = null, previewTask = null, previewPage = 1, buildToken = 0;
@@ -396,8 +439,106 @@
       return new File([$("textInput").value], name + ".txt", { type: "text/plain" });
     }
 
+    // ---------- checklist: a 5 × 7 card, one checkbox per item ----------
+    // Long lists switch to two columns, then carry on to more cards.
+    async function addList(out, opts) {
+      const pw = 5 * PT, ph = 7 * PT, M = 27;                 // 3/8 inch margin
+      const FS = 11, LH = 14, GAP = 6, BOX = 9, BOXGAP = 7, COLGAP = 18;
+      const hasHead = !!(opts.title || opts.date);           // no heading and no date: items start at the top
+      const TOP = hasHead ? M + 34 : M + 2, BOTTOM = ph - M;
+      const reg = await out.embedFont(StandardFonts.Helvetica);
+      const bold = await out.embedFont(StandardFonts.HelveticaBold);
+      const black = rgb(0, 0, 0), grey = rgb(0.35, 0.35, 0.35), light = rgb(0.55, 0.55, 0.55);
+
+      // Swap characters Helvetica can't print for "?"
+      const ok = new Map();
+      const clean = s => [...s].map(ch => {
+        if (!ok.has(ch)) { try { reg.encodeText(ch); bold.encodeText(ch); ok.set(ch, true); } catch { ok.set(ch, false); } }
+        return ok.get(ch) ? ch : "?";
+      }).join("");
+      const tw = (s, size, f = reg) => f.widthOfTextAtSize(s, size);
+
+      function wrap(text, maxW) {
+        const lines = []; let cur = "";
+        for (let w of text.split(/\s+/).filter(Boolean)) {
+          while (tw(w, FS) > maxW) {                            // a word too long for the line
+            let i = 1;
+            while (i < w.length && tw(w.slice(0, i + 1), FS) <= maxW) i++;
+            if (cur) { lines.push(cur); cur = ""; }
+            lines.push(w.slice(0, i)); w = w.slice(i);
+          }
+          if (!w) continue;
+          const t = cur ? cur + " " + w : w;
+          if (tw(t, FS) <= maxW) cur = t; else { if (cur) lines.push(cur); cur = w; }
+        }
+        if (cur) lines.push(cur);
+        return lines.length ? lines : [""];
+      }
+      function shorten(s, maxW, size, f) {
+        if (tw(s, size, f) <= maxW) return s;
+        while (s.length > 1 && tw(s + "…", size, f) > maxW) s = s.slice(0, -1);
+        return s.trimEnd() + "…";
+      }
+
+      const entries = opts.items.map(s => clean(s.trim())).filter(Boolean);
+      for (let b = 0; b < opts.blanks; b++) entries.push("");
+      let cols = 1, colW = pw - 2 * M;
+      const measure = () => entries.map(s => ({ s, lines: s ? wrap(s, colW - BOX - BOXGAP) : [""] }));
+      let rows = measure();
+      if (rows.reduce((a, e) => a + e.lines.length * LH + GAP, 0) - GAP > BOTTOM - TOP) {
+        cols = 2; colW = (pw - 2 * M - COLGAP) / 2; rows = measure();
+      }
+
+      // Lay the rows into columns and cards (y measured from the top of the card)
+      const cards = []; let card, col, y;
+      const newCard = () => { card = [[]]; cards.push(card); col = 0; y = TOP; };
+      newCard();
+      for (const e of rows) {
+        const h = e.lines.length * LH;
+        if (y + h > BOTTOM && y > TOP) {
+          if (++col >= cols) newCard(); else { card.push([]); y = TOP; }
+        }
+        card[col].push({ e, y });
+        y += h + GAP;
+      }
+
+      const title = clean(opts.title || "");
+      cards.forEach((cardCols, ci) => {
+        const page = out.addPage([pw, ph]);
+        const right = !hasHead ? "" : [opts.date, cards.length > 1 ? `${ci + 1}/${cards.length}` : ""].filter(Boolean).join("  ·  ");
+        const rw = right ? tw(right, 9) + 12 : 0;
+        if (title) page.drawText(shorten(title, pw - 2 * M - rw, 17, bold), { x: M, y: ph - (M + 15), size: 17, font: bold, color: black });
+        if (right) page.drawText(right, { x: pw - M - tw(right, 9), y: ph - (M + 15), size: 9, font: reg, color: grey });
+        if (hasHead) page.drawLine({ start: { x: M, y: ph - (M + 23) }, end: { x: pw - M, y: ph - (M + 23) }, thickness: 1, color: black });
+        cardCols.forEach((list, c) => {
+          const x0 = M + c * (colW + COLGAP), tx = x0 + BOX + BOXGAP;
+          for (const r of list) {
+            page.drawRectangle({ x: x0, y: ph - (r.y + 1.5) - BOX, width: BOX, height: BOX, borderWidth: 0.9, borderColor: black });
+            if (!r.e.s) {
+              page.drawLine({ start: { x: tx, y: ph - (r.y + 10.5) }, end: { x: x0 + colW, y: ph - (r.y + 10.5) }, thickness: 0.5, color: light });
+            } else {
+              r.e.lines.forEach((ln, li) =>
+                page.drawText(ln, { x: tx, y: ph - (r.y + 10 + li * LH), size: FS, font: reg, color: black }));
+            }
+          }
+        });
+      });
+    }
+
     // ---------- build the print-ready PDF ----------
     async function build() {
+      if (mode === "list") {
+        if (!listItems.some(s => s.trim())) return null;
+        const out = await PDFDocument.create();
+        out.setTitle($("listTitle").value.trim() || "Checklist");
+        await addList(out, {
+          title: $("listTitle").value.trim(),
+          items: listItems,
+          blanks: +$("listBlanks").value,
+          date: $("listDate").checked ? new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) : "",
+        });
+        return { bytes: await out.save(), pages: out.getPageCount(), name: ($("listTitle").value.trim().replace(/[^\w -]/g, "").trim() || "checklist") };
+      }
       const size = SIZES[$("size").value];
       const pw = size.w * PT, ph = size.h * PT, m = +$("margin").value * PT;
       const sources = mode === "text" ? ($("textInput").value.trim() ? [typedFile()] : []) : files;
@@ -436,7 +577,8 @@
       if (previewTask) { previewTask.destroy(); previewTask = previewDoc = null; }
       $("savePdf").hidden = !built;
       if (!built) {
-        $("stage").innerHTML = `<div class="empty">${err || "Choose a file or type some text to see a preview."}</div>`;
+        $("stage").innerHTML = `<div class="empty">${err || (mode === "list" ? "Add some items to see the card."
+                                                                    : "Choose a file or type some text to see a preview.")}</div>`;
         $("pageInfo").textContent = "–";
         $("prev").disabled = $("next").disabled = true;
         if (err) msg(err);
@@ -499,12 +641,109 @@
       mode = m;
       $("tabFiles").classList.toggle("on", m === "files");
       $("tabText").classList.toggle("on", m === "text");
+      $("tabList").classList.toggle("on", m === "list");
       $("paneFiles").hidden = m !== "files";
       $("paneText").hidden = m !== "text";
+      $("paneList").hidden = m !== "list";
+      $("paperSet").hidden = m === "list";        // the list has its own fixed 5 × 7 layout
+      updateDuplex();
       previewPage = 1; rebuild();
     }
     $("tabFiles").onclick = () => setMode("files");
     $("tabText").onclick = () => setMode("text");
+    $("tabList").onclick = () => setMode("list");
+
+    // ---------- checklist editing (kept in this browser between visits) ----------
+    const LIST_KEY = "printer.checklist";
+    let listItems = [];
+    try {
+      const saved = JSON.parse(localStorage.getItem(LIST_KEY) || "null");
+      if (saved && Array.isArray(saved.items)) {
+        listItems = saved.items.filter(s => typeof s === "string").slice(0, 150);
+        if (typeof saved.title === "string") $("listTitle").value = saved.title;
+        if (typeof saved.date === "boolean") $("listDate").checked = saved.date;
+        if (saved.blanks != null) $("listBlanks").value = String(saved.blanks);
+        if (!$("listBlanks").value) $("listBlanks").value = "0";
+      }
+    } catch (e) {}
+    function saveList() {
+      try {
+        localStorage.setItem(LIST_KEY, JSON.stringify({
+          title: $("listTitle").value, items: listItems, date: $("listDate").checked, blanks: +$("listBlanks").value,
+        }));
+      } catch (e) {}
+    }
+
+    function showList(focusIndex) {
+      const ul = $("listItems");
+      ul.replaceChildren(...listItems.map((txt, i) => {
+        const li = document.createElement("li");
+        const inp = document.createElement("input");
+        inp.type = "text"; inp.value = txt; inp.maxLength = 80;
+        inp.setAttribute("aria-label", "Item " + (i + 1));
+        inp.oninput = () => { listItems[i] = inp.value; saveList(); later(); };
+        inp.onchange = () => { if (!inp.value.trim()) removeItem(i); };
+        inp.onkeydown = e => {
+          if (e.key === "Enter") { e.preventDefault(); $("listNew").focus(); }
+          if (e.key === "Backspace" && !inp.value) { e.preventDefault(); removeItem(i, true); }
+        };
+        const x = document.createElement("button");
+        x.textContent = "×"; x.title = "Remove";
+        x.onclick = () => removeItem(i);
+        li.append(inp, x);
+        return li;
+      }));
+      $("listEmpty").hidden = listItems.length > 0;
+      if (focusIndex != null) (ul.querySelectorAll("input")[focusIndex] || $("listNew")).focus();
+    }
+    function removeItem(i, focusPrev) {
+      listItems.splice(i, 1);
+      saveList(); showList(focusPrev ? Math.max(0, i - 1) : null); rebuild();
+    }
+    function addItems(lines) {
+      let added = 0, dupes = 0;
+      for (const raw of lines) {
+        // drop list bullets like "- ", "* ", "• ", "[ ] ", "1. "
+        const s = raw.replace(/^\s*(?:[-*•]|\[\s?[xX]?\s?\]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim().slice(0, 80);
+        if (!s || listItems.length >= 150) continue;
+        if (listItems.some(x => x.trim().toLowerCase() === s.toLowerCase())) { dupes++; continue; }
+        listItems.push(s); added++;
+      }
+      msg(dupes ? (added ? `Added ${added}; skipped ${dupes} already on the list.` : "Already on the list.") : "");
+      saveList(); showList(); rebuild();
+    }
+    function addFromBox() {
+      const box = $("listNew");
+      if (!box.value.trim()) return;
+      addItems([box.value]); box.value = ""; box.focus();
+    }
+    $("listAdd").onclick = addFromBox;
+    $("listNew").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addFromBox(); } };
+    $("listNew").onpaste = e => {
+      const text = e.clipboardData.getData("text");
+      if (!/[\r\n]/.test(text)) return;                 // a single line pastes normally
+      e.preventDefault(); addItems(text.split(/\r?\n/));
+    };
+    $("listTitle").oninput = () => { saveList(); later(); };
+    $("listDate").onchange = () => { saveList(); rebuild(); };
+    $("listBlanks").onchange = () => { saveList(); rebuild(); };
+    $("listSort").onclick = () => {
+      listItems.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
+      saveList(); showList(); rebuild();
+    };
+    let clearArmed = null;
+    $("listClear").onclick = () => {
+      if (!listItems.length) return;
+      if (clearArmed) {
+        clearTimeout(clearArmed); clearArmed = null; $("listClear").textContent = "Clear list";
+        listItems = []; saveList(); showList(); rebuild(); $("listNew").focus();
+      } else {
+        $("listClear").textContent = "Click again to clear";
+        clearArmed = setTimeout(() => { clearArmed = null; $("listClear").textContent = "Clear list"; }, 3000);
+      }
+    };
+    $("listLoaded").onchange = () => { if ($("listLoaded").checked) msg(""); };
+    showList();
 
     const drop = $("drop");
     drop.onclick = () => $("file").click();
@@ -517,7 +756,7 @@
     });
 
     function updateDuplex() {
-      const can = !!SIZES[$("size").value].duplex;
+      const can = !!SIZES[sizeKey()].duplex;
       $("duplex").disabled = !can;
       if (!can) $("duplex").checked = false;
       $("duplexRow").title = can ? "" : "Two-sided printing only works on Letter, Legal and A4.";
@@ -543,11 +782,18 @@
     // ---------- send to the printer ----------
     $("printBtn").onclick = async () => {
       if (!built) return;
+      if (mode === "list" && !$("listLoaded").checked) {
+        msg("Load 5 × 7 paper in the printer, then tick \"5 × 7 paper is loaded\".");
+        const note = $("listNote");
+        note.classList.remove("flash"); void note.offsetWidth; note.classList.add("flash");
+        $("listLoaded").focus();
+        return;
+      }
       const form = new FormData();
       const base = built.name.replace(/\.[^.]+$/, "") || "print";
       form.append("file", new Blob([built.bytes], { type: "application/pdf" }), base + ".pdf");
       form.append("copies", $("copies").value || "1");
-      form.append("media", SIZES[$("size").value].media);
+      form.append("media", SIZES[sizeKey()].media);
       if ($("duplex").checked) form.append("duplex", "1");
       const pages = $("pages").value.replace(/\s/g, "");
       if (pages) form.append("pages", pages);
