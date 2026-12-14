@@ -14,4 +14,4 @@ https://news.ycombinator.com/ | Hacker News (tech)
 
 # Weather line at the top of the report (today's high/low and chance of rain), written by code, not the model.
 # The name must start with "Weather"; the part after the colon is how the place is shown.
-https://wttr.in/22046?format=j1 | Weather: Falls Church, VA
+https://wttr.in/38.82,-77.35?format=j1 | Weather: Fairfax area

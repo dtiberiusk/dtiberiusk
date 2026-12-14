@@ -1289,7 +1289,7 @@ def page_block(page):
             % (page["url"], page.get("title", ""), who, page["text"]))
 
 
-APP_VERSION = "2026-12-11 r15"     # shown by /chat/api/status, to check which version sbox is running
+APP_VERSION = "2026-12-14 r18"     # shown by /chat/api/status, to check which version sbox is running
 PAGE_CACHE = {}           # url -> (time, full text) of pages the model opened, so follow-ups can re-trim them
 TRIMMED = "[Only the parts of the page that fit the question are shown.]"
 
@@ -1599,13 +1599,14 @@ def run_chat(history, opts):
             p.get("kind") in ("weather", "file") for p in last.get("pages", [])):
         m = WEATHER_PLACE.search(wq)
         place = m.group(1).strip(" ,") if m else ""
-        if place.lower() in ("here", "my area", "home", "falls church", "falls church, va", "falls church va"):
+        if wttr_where(place) == HOME_WEATHER:
             place = ""
-        label = place or "Falls Church, VA"
+        label = place or HOME_LABEL
         yield event({"type": "status", "text": "Getting the weather for " + label})
         try:
-            where = quote_plus(place) if place else "22046"
+            where = wttr_where(place)
             _, _, raw = fetch_page("https://wttr.in/%s?format=j1" % where, 400000)
+            matched = wttr_area(raw)
             line = weather_line(raw, label)
             wx = weather_details(raw)
             if not line or line.startswith("{"):
@@ -1615,8 +1616,12 @@ def run_chat(history, opts):
             if wx:
                 text += "\nEvery 3 hours today: " + ", ".join(
                     "%s %d°F (%d%% rain)" % (t, f, r) for t, f, r, _ in wx["hours"])
-            page = {"url": "https://wttr.in/" + where, "title": "Weather for %s (wttr.in, %s)" % (
-                label, datetime.now().strftime("%B %d, %I:%M %p")), "text": text, "kind": "weather"}
+            if matched:
+                text += ("\nwttr.in matched this place: %s. If that isn't the place the user meant, say so "
+                         "and ask for a city and state or country." % matched)
+            page = {"url": "https://wttr.in/" + where, "title": "Weather for %s (wttr.in%s, %s)" % (
+                label, (": " + matched) if matched else "", datetime.now().strftime("%B %d, %I:%M %p")),
+                "text": text, "kind": "weather"}
             last.setdefault("pages", []).append(page)
             add_source("wttr.in weather for " + label, "https://wttr.in/" + where)
             yield event(dict(type="page", request_url=page["url"], **page))
@@ -1885,6 +1890,37 @@ def recent_days(text, days=2):
         return text
     end = marks[days].start() if len(marks) > days else len(text)
     return text[marks[0].start():end].strip()
+
+
+# Weather spots by coordinates (wttr.in reads "22046" as a town in Italy).
+HOME_WEATHER = "38.82,-77.35"          # default: halfway between home (Modera, Falls Church) and work (N.J. Sullivan, 11500 University Blvd, Manassas)
+HOME_LABEL = "Fairfax area (between Falls Church and Manassas)"
+FALLS_CHURCH_WEATHER = "38.8823,-77.1711"
+
+
+def wttr_where(place):
+    """What to ask wttr.in for. Falls Church (any spelling, or its ZIP) -> its coordinates. A U.S.
+    ZIP code alone gets ',USA' added, and 'City, ST 12345' drops the ZIP, since wttr.in can match a
+    bare number to a postal code in another country."""
+    p = re.sub(r"\s+", " ", str(place or "")).strip(" ,.")
+    if not p or p.lower() in ("here", "home", "my area", "around here", "today", "outside"):
+        return HOME_WEATHER
+    if "falls church" in p.lower() or p == "22046":
+        return FALLS_CHURCH_WEATHER
+    if re.fullmatch(r"\d{5}", p):
+        return p + ",USA"
+    p = re.sub(r"(,?\s*[A-Za-z]{2})\s+\d{5}(-\d{4})?$", r"\1", p)     # Arlington, VA 22201 -> Arlington, VA
+    return quote_plus(p)
+
+
+def wttr_area(text):
+    """The place wttr.in actually matched, from its j1 data ('Falls Church, Virginia, United States')."""
+    try:
+        a = json.loads(text)["nearest_area"][0]
+        country = a["country"][0]["value"].replace(" of America", "")
+        return ", ".join(x for x in (a["areaName"][0]["value"], a["region"][0]["value"], country) if x)
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
 
 
 def weather_line(text, place=""):

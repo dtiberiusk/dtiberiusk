@@ -24,7 +24,7 @@ https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml | Top New York Times h
 https://news.ycombinator.com/ | Technology and programming news
 
 # --- Weather ---
-https://wttr.in/{query}?format=4&u | Current weather for a place, e.g. {query} = Boston or 02139
+https://wttr.in/{query}?format=4&u | Current weather for a place: use a city with its state or country, e.g. {query} = Boston,MA (a ZIP code alone can match a town in another country)
 https://wttr.in/{query}?2&T&u | Weather forecast for today and the next two days for a place
 https://forecast.weather.gov/zipcity.php?inputstring={query} | Detailed US forecast from the National Weather Service, {query} = ZIP code or City,ST
 
