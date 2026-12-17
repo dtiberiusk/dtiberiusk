@@ -43,6 +43,11 @@
     .small { font-size: 0.85rem; opacity: 0.8; }
     #msg { min-height: 1.4em; font-weight: 600; margin: 0; }
 
+    .yt { border-top: 0.15rem solid #1a2a5e; padding-top: 0.75rem; display: flex; flex-direction: column; gap: 0.4rem; }
+    .yt .row { display: flex; gap: 0.4rem; }
+    .yt input { flex: 1; min-width: 0; }
+    #songs .kind { font-size: 0.7rem; font-weight: 700; border: 1px solid #1a2a5e; padding: 0 0.3em; margin-right: 0.4em; }
+
     .list {
       min-height: 0;
       display: flex;
@@ -90,7 +95,7 @@
   <header>
     <div class="titles">
       <h1>Upload music</h1>
-      <h2>Drop in mp3s, say whose they are, and they show up in the player</h2>
+      <h2>Drop in mp3s or paste a YouTube link, say whose they are, and they show up in the player</h2>
     </div>
   </header>
 
@@ -109,6 +114,14 @@
       <input type="file" id="file" multiple hidden accept=".mp3,audio/mpeg">
 
       <button id="uploadBtn" class="primary" disabled>Upload</button>
+
+      <div class="yt">
+        <label class="field" for="ytUrl">Or from YouTube <span class="small">one video link; saved as an mp3 under the artist and album above</span></label>
+        <div class="row">
+          <input type="text" id="ytUrl" placeholder="https://youtu.be/…" autocomplete="off" inputmode="url">
+          <button id="ytBtn">Get mp3</button>
+        </div>
+      </div>
       <p id="msg"></p>
     </section>
 
@@ -132,6 +145,7 @@
   (function () {
     const LIST = '/music/files/';            // Caddy's JSON folder listing of the music drive
     const API = '/music/api/upload';
+    const YT_API = '/music/api/youtube';
     const MAX = 100 * 1024 * 1024;
 
     const $ = id => document.getElementById(id);
@@ -175,8 +189,8 @@
       for (const f of list) {
         const isMp3 = /\.mp3$/i.test(f.name);
         if (!isMp3) { skipped++; continue; }
-        if (items.some(it => it.file.name === f.name && it.file.size === f.size && it.state !== 'done')) continue;
-        const it = { file: f, state: 'waiting', note: fmtSize(f.size) };
+        if (items.some(it => it.file && it.file.name === f.name && it.file.size === f.size && it.state !== 'done')) continue;
+        const it = { kind: 'file', file: f, name: f.name, state: 'waiting', note: fmtSize(f.size) };
         if (f.size > MAX) { it.state = 'error'; it.note = 'Over 100 MB'; }
         items.push(it);
       }
@@ -189,17 +203,22 @@
         const li = document.createElement('li');
         li.className = it.state;
         const name = document.createElement('span');
-        name.className = 'name'; name.textContent = it.file.name; name.title = it.file.name;
+        name.className = 'name'; name.title = it.name;
+        if (it.kind === 'yt') { const k = document.createElement('span'); k.className = 'kind'; k.textContent = 'YT'; name.append(k); }
+        name.append(it.name);
         const state = document.createElement('span');
         state.className = 'state';
         state.textContent = it.state === 'done' ? '✓ ' + it.note : it.note;
         const x = document.createElement('button');
         x.textContent = '×'; x.title = 'Remove';
         x.disabled = it.state === 'uploading';
+        if (it.kind === 'yt' && it.state === 'uploading') x.hidden = true;
         x.onclick = () => { items.splice(i, 1); draw(); };
         const bar = document.createElement('div');
         bar.className = 'bar'; bar.hidden = it.state !== 'uploading';
-        bar.append(document.createElement('div'));
+        const fillBar = document.createElement('div');
+        if (it.percent != null) fillBar.style.width = it.percent + '%';
+        bar.append(fillBar);
         li.append(name, state, x, bar);
         it.li = li;
         return li;
@@ -212,7 +231,7 @@
     }
 
     function update() {
-      const waiting = items.filter(it => it.state === 'waiting').length;
+      const waiting = items.filter(it => it.kind === 'file' && it.state === 'waiting').length;
       $('uploadBtn').disabled = busy || !waiting;
       $('uploadBtn').textContent = busy ? 'Uploading…' : waiting ? `Upload ${waiting} song${waiting > 1 ? 's' : ''}` : 'Upload';
     }
@@ -261,7 +280,7 @@
 
       let good = 0, bad = 0;
       for (const it of items) {
-        if (it.state !== 'waiting') continue;
+        if (it.kind !== 'file' || it.state !== 'waiting') continue;
         it.state = 'uploading'; it.note = '0%'; draw();
         const r = await send(it, artist, album);
         it.state = r.ok ? 'done' : 'error';
@@ -278,6 +297,66 @@
       if (good) folders('').then(list => { artists = list; fill('artistList', list); });
     };
 
+    // ---------- YouTube: the server downloads it, the page checks in every second or two ----------
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    async function postForm(url, form) {
+      const r = await fetch(url, { method: 'POST', body: form });
+      if (r.status === 401) return { ok: false, error: 'Not signed in' };
+      try { return await r.json(); } catch (e) { return { ok: false, error: `Server error (${r.status})` }; }
+    }
+
+    async function follow(it, job) {
+      let misses = 0;
+      while (true) {
+        await sleep(1500);
+        let d;
+        try {
+          const r = await fetch(YT_API + '/' + job, { cache: 'no-store' });
+          d = await r.json();
+        } catch (e) {
+          if (++misses < 5) continue;
+          d = { ok: false, error: "Lost contact with the server" };
+        }
+        if (!d.ok) { it.state = 'error'; it.note = d.error; draw(); return; }
+        if (d.title) it.name = d.title;
+        if (d.state === 'done') {
+          it.state = 'done'; it.note = 'Saved'; it.name = d.path || it.name; draw();
+          msg(`Saved ${d.path}.`);
+          folders('').then(list => { artists = list; fill('artistList', list); });
+          return;
+        }
+        if (d.state === 'error') { it.state = 'error'; it.note = d.error; draw(); return; }
+        it.percent = d.percent || 0;
+        it.note = d.state === 'queued' ? 'Waiting…' : d.state === 'converting' ? 'Converting…' : it.percent + '%';
+        draw();
+      }
+    }
+
+    async function getYoutube() {
+      const url = $('ytUrl').value.trim();
+      const artist = $('artist').value.trim();
+      const album = $('album').value.trim();
+      if (!url) { $('ytUrl').focus(); msg('Paste a YouTube link first.'); return; }
+      if (!artist) { $('artist').classList.add('touched'); $('artist').focus(); msg('Type an artist name first.'); return; }
+
+      const form = new FormData();
+      form.append('url', url); form.append('artist', artist);
+      if (album) form.append('album', album);
+      $('ytBtn').disabled = true;
+      const d = await postForm(YT_API, form);
+      $('ytBtn').disabled = false;
+      if (!d.ok) { msg(d.error); return; }
+
+      msg('');
+      $('ytUrl').value = '';
+      const it = { kind: 'yt', name: url, state: 'uploading', note: 'Starting…', percent: 0 };
+      items.push(it); draw();
+      follow(it, d.job);
+    }
+    $('ytBtn').onclick = getYoutube;
+    $('ytUrl').addEventListener('keydown', e => { if (e.key === 'Enter') getYoutube(); });
+
     // ---------- picking and dropping files ----------
     const drop = $('drop');
     drop.onclick = () => $('file').click();
@@ -288,7 +367,9 @@
       e.preventDefault(); drop.classList.remove('hot');
       if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
     });
-    window.addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
+    window.addEventListener('beforeunload', e => {
+      if (busy) e.preventDefault();       // YouTube downloads keep going on the server even if the page closes
+    });
 
     draw();
   })();
