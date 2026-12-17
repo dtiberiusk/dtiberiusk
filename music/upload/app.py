@@ -7,11 +7,12 @@ The upload page (music/upload/index.html) uses three endpoints:
     file    (required)  an .mp3, up to 100 MB (Cloudflare's own limit per request is 100 MB)
     artist  (required)  folder name under /mnt/media/Music
     album   (optional)  folder inside the artist folder; blank = loose song in the artist folder
+    title   (optional)  song name to save it as; blank = the file's own name
     ->  {"ok": true, "path": "Artist/Album/song.mp3"}   or   {"ok": false, "error": "..."}
 
   POST /music/api/youtube           start saving a YouTube video's audio as an mp3
     url     (required)  a youtube.com / youtu.be / music.youtube.com link to ONE video
-    artist, album       same as above
+    artist, album, title  same as above (blank title = the video's title)
     ->  {"ok": true, "job": "<id>"}
     The download runs in the background on the server (yt-dlp + ffmpeg), so the page polls:
 
@@ -145,7 +146,7 @@ def upload():
     base, ext = os.path.splitext(os.path.basename(f.filename.replace("\\", "/")))
     if ext.lower() != ".mp3":
         return fail("Only .mp3 files can be uploaded.")
-    song = clean_name(base, 150)
+    song = clean_name(request.form.get("title", ""), 150) or clean_name(base, 150)
     if not song:
         return fail("That file name has no usable characters.")
 
@@ -222,7 +223,7 @@ def last_error(lines):
     return "The download failed."
 
 
-def run_youtube(job_id, url, artist, album):
+def run_youtube(job_id, url, artist, album, title=""):
     with slots:
         set_job(job_id, state="downloading")
         ytdlp = shutil.which("yt-dlp")
@@ -278,9 +279,9 @@ def run_youtube(job_id, url, artist, album):
                 return
 
             src = found[0]
-            title = os.path.splitext(os.path.basename(src))[0]
-            song = clean_name(title, 150) or "YouTube audio"
-            set_job(job_id, title=title)
+            video_title = os.path.splitext(os.path.basename(src))[0]
+            song = title or clean_name(video_title, 150) or "YouTube audio"
+            set_job(job_id, title=video_title)
             try:
                 out, target, shown = open_new_song(artist, album, song)
             except SaveError as e:
@@ -305,6 +306,7 @@ def youtube_start():
     if not artist:
         return fail("Type an artist name.")
     album = clean_name(request.form.get("album", ""))
+    title = clean_name(request.form.get("title", ""), 150)
 
     now = time.time()
     job_id = uuid.uuid4().hex
@@ -315,7 +317,7 @@ def youtube_start():
             return fail("Too many downloads are waiting. Try again in a few minutes.", 429)
         jobs[job_id] = dict(created=now, state="queued", percent=0, title=None, path=None, error=None, url=url)
 
-    threading.Thread(target=run_youtube, args=(job_id, url, artist, album), daemon=True).start()
+    threading.Thread(target=run_youtube, args=(job_id, url, artist, album, title), daemon=True).start()
     return jsonify(ok=True, job=job_id)
 
 

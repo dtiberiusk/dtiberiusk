@@ -17,8 +17,23 @@
     }
     .form { overflow: auto; padding-right: 0.5rem; display: flex; flex-direction: column; gap: 0.75rem; }
 
-    label.field { display: flex; flex-direction: column; gap: 0.25rem; font-weight: 600; }
-    label.field .small { font-weight: 400; }
+    .field { display: flex; flex-direction: column; gap: 0.25rem; font-weight: 600; }
+    .field .small { font-weight: 400; }
+
+    /* Dropdown that also lets you type a new name */
+    .combo { position: relative; display: flex; }
+    .combo input { flex: 1; min-width: 0; border-right: 0; }
+    .combo .open { padding: 0 0.7em; font-size: 0.9rem; }
+    .combo .menu {
+      position: absolute; top: 100%; left: 0; right: 0; z-index: 10;
+      max-height: 14rem; overflow-y: auto; margin: 0; padding: 0; list-style: none;
+      background: #f7f4e6; border: 0.15rem solid #1a2a5e; border-top: 0;
+      box-shadow: 0 0.3rem 0.8rem rgba(26, 42, 94, 0.25); font-weight: 400;
+    }
+    .combo .menu li { padding: 0.4em 0.6em; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .combo .menu li.hi, .combo .menu li:hover { background: #1a2a5e; color: #EDE8D0; }
+    .combo .menu li.note { cursor: default; opacity: 0.7; font-style: italic; }
+    .combo .menu li.note:hover { background: none; color: inherit; }
     input[type=text], button {
       font: inherit;
       color: #1a2a5e;
@@ -101,14 +116,25 @@
 
   <main class="upload-app">
     <section class="form">
-      <label class="field">Artist
-        <input type="text" id="artist" list="artistList" required autocomplete="off" placeholder="Required">
+      <div class="field"><label for="artist">Artist</label>
+        <div class="combo">
+          <input type="text" id="artist" required autocomplete="off" placeholder="Pick or type a new one"
+                 role="combobox" aria-expanded="false" aria-controls="artistMenu">
+          <button type="button" class="open" tabindex="-1" aria-label="Show artists">▾</button>
+          <ul class="menu" id="artistMenu" role="listbox" hidden></ul>
+        </div>
+      </div>
+      <div class="field"><label for="album">Album <span class="small">optional; leave blank for loose songs</span></label>
+        <div class="combo">
+          <input type="text" id="album" autocomplete="off" placeholder="Optional"
+                 role="combobox" aria-expanded="false" aria-controls="albumMenu">
+          <button type="button" class="open" tabindex="-1" aria-label="Show albums">▾</button>
+          <ul class="menu" id="albumMenu" role="listbox" hidden></ul>
+        </div>
+      </div>
+      <label class="field">Song name <span class="small">optional; blank uses the file name or video title</span>
+        <input type="text" id="title" autocomplete="off" placeholder="Optional">
       </label>
-      <label class="field">Album <span class="small">optional; leave blank for loose songs</span>
-        <input type="text" id="album" list="albumList" autocomplete="off" placeholder="Optional">
-      </label>
-      <datalist id="artistList"></datalist>
-      <datalist id="albumList"></datalist>
 
       <div id="drop">Drop mp3s here or click to choose<br><span class="small">MP3 only, up to 100 MB each</span></div>
       <input type="file" id="file" multiple hidden accept=".mp3,audio/mpeg">
@@ -116,7 +142,7 @@
       <button id="uploadBtn" class="primary" disabled>Upload</button>
 
       <div class="yt">
-        <label class="field" for="ytUrl">Or from YouTube <span class="small">one video link; saved as an mp3 under the artist and album above</span></label>
+        <label class="field" for="ytUrl">Or from YouTube <span class="small">one video link; saved as an mp3 with the details above</span></label>
         <div class="row">
           <input type="text" id="ytUrl" placeholder="https://youtu.be/…" autocomplete="off" inputmode="url">
           <button id="ytBtn">Get mp3</button>
@@ -166,10 +192,71 @@
                    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
       } catch (e) { return []; }
     }
-    function fill(datalist, names) {
-      $(datalist).replaceChildren(...names.map(n => { const o = document.createElement('option'); o.value = n; return o; }));
+    // A text box with a ▾ list of existing names. Clicking the box or ▾ shows them all; typing filters;
+    // a name that isn't in the list is fine (it becomes a new folder).
+    function combo(input, emptyText) {
+      const box = input.parentElement, menu = box.querySelector('.menu'), btn = box.querySelector('.open');
+      let options = [], shown = [], hi = -1;
+
+      function render() {
+        const q = input.value.trim().toLowerCase();
+        const exact = options.some(o => o.toLowerCase() === q);
+        shown = q && !exact ? options.filter(o => o.toLowerCase().includes(q)) : options;
+        hi = -1;
+        menu.replaceChildren();
+        shown.forEach((o, i) => {
+          const li = document.createElement('li');
+          li.textContent = o; li.setAttribute('role', 'option');
+          li.onmousedown = e => { e.preventDefault(); choose(i); };
+          menu.append(li);
+        });
+        if (!shown.length) {
+          const li = document.createElement('li');
+          li.className = 'note';
+          li.textContent = options.length ? `New: "${input.value.trim()}"` : emptyText;
+          menu.append(li);
+        }
+      }
+      function open() { render(); menu.hidden = false; input.setAttribute('aria-expanded', 'true'); }
+      function close() { menu.hidden = true; input.setAttribute('aria-expanded', 'false'); }
+      function choose(i) {
+        input.value = shown[i];
+        close();
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      function highlight(i) {
+        const lis = menu.querySelectorAll('li:not(.note)');
+        if (!lis.length) return;
+        hi = (i + lis.length) % lis.length;
+        lis.forEach((li, k) => li.classList.toggle('hi', k === hi));
+        lis[hi].scrollIntoView({ block: 'nearest' });
+      }
+
+      input.addEventListener('focus', open);
+      input.addEventListener('click', open);
+      input.addEventListener('input', () => { if (!menu.hidden) render(); });
+      input.addEventListener('blur', close);
+      input.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); if (menu.hidden) open(); highlight(hi + 1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); if (menu.hidden) open(); highlight(hi - 1); }
+        else if (e.key === 'Enter' && !menu.hidden && hi >= 0) { e.preventDefault(); choose(hi); }
+        else if (e.key === 'Escape') close();
+      });
+      btn.addEventListener('mousedown', e => {
+        e.preventDefault();
+        if (menu.hidden) { input.focus(); open(); } else close();
+      });
+
+      return {
+        set(list) { options = list; if (!menu.hidden) render(); },
+      };
     }
-    folders('').then(list => { artists = list; fill('artistList', list); });
+
+    const artistCombo = combo($('artist'), 'No artists yet: type one');
+    const albumCombo = combo($('album'), 'Pick an existing artist to see albums');
+    function loadArtists() { folders('').then(list => { artists = list; artistCombo.set(list); }); }
+    loadArtists();
 
     let albumTimer;
     $('artist').addEventListener('input', () => {
@@ -177,8 +264,8 @@
       albumTimer = setTimeout(async () => {
         const typed = $('artist').value.trim().toLowerCase();
         const match = artists.find(a => a.toLowerCase() === typed);
-        fill('albumList', match ? await folders(encodeURIComponent(match) + '/') : []);
-      }, 250);
+        albumCombo.set(match ? await folders(encodeURIComponent(match) + '/') : []);
+      }, 150);
       update();
     });
     $('artist').addEventListener('blur', () => $('artist').classList.add('touched'));
@@ -239,11 +326,12 @@
     $('clearBtn').onclick = () => { items = items.filter(it => it.state !== 'done' && it.state !== 'error'); draw(); };
 
     // ---------- uploading, one song at a time ----------
-    function send(it, artist, album) {
+    function send(it, artist, album, title) {
       return new Promise(resolve => {
         const form = new FormData();
         form.append('artist', artist);
         if (album) form.append('album', album);
+        if (title) form.append('title', title);
         form.append('file', it.file, it.file.name);
 
         const xhr = new XMLHttpRequest();
@@ -269,20 +357,27 @@
     $('uploadBtn').onclick = async () => {
       const artist = $('artist').value.trim();
       const album = $('album').value.trim();
+      const title = $('title').value.trim();
       if (!artist) {
         $('artist').classList.add('touched');
         $('artist').focus();
         msg('Type an artist name first.');
         return;
       }
+      const count = items.filter(it => it.kind === 'file' && it.state === 'waiting').length;
+      if (title && count > 1) {
+        $('title').focus();
+        msg('A song name only works for one song at a time. Clear it to keep the file names, or upload one song.');
+        return;
+      }
       busy = true; msg(''); update();
-      $('artist').disabled = $('album').disabled = true;
+      $('artist').disabled = $('album').disabled = $('title').disabled = true;
 
       let good = 0, bad = 0;
       for (const it of items) {
         if (it.kind !== 'file' || it.state !== 'waiting') continue;
         it.state = 'uploading'; it.note = '0%'; draw();
-        const r = await send(it, artist, album);
+        const r = await send(it, artist, album, title);
         it.state = r.ok ? 'done' : 'error';
         it.note = r.ok ? 'Uploaded' : r.note;
         if (r.ok) good++; else bad++;
@@ -290,11 +385,12 @@
       }
 
       busy = false;
-      $('artist').disabled = $('album').disabled = false;
+      $('artist').disabled = $('album').disabled = $('title').disabled = false;
+      if (good && title) $('title').value = '';
       update();
       msg(bad ? `${good} uploaded, ${bad} didn't make it (see the list).`
               : `Done: ${good} song${good === 1 ? '' : 's'} added to ${artist}${album ? ' / ' + album : ''}.`);
-      if (good) folders('').then(list => { artists = list; fill('artistList', list); });
+      if (good) loadArtists();
     };
 
     // ---------- YouTube: the server downloads it, the page checks in every second or two ----------
@@ -319,11 +415,11 @@
           d = { ok: false, error: "Lost contact with the server" };
         }
         if (!d.ok) { it.state = 'error'; it.note = d.error; draw(); return; }
-        if (d.title) it.name = d.title;
+        if (d.title && it.name.startsWith('http')) it.name = d.title;
         if (d.state === 'done') {
           it.state = 'done'; it.note = 'Saved'; it.name = d.path || it.name; draw();
           msg(`Saved ${d.path}.`);
-          folders('').then(list => { artists = list; fill('artistList', list); });
+          loadArtists();
           return;
         }
         if (d.state === 'error') { it.state = 'error'; it.note = d.error; draw(); return; }
@@ -337,12 +433,14 @@
       const url = $('ytUrl').value.trim();
       const artist = $('artist').value.trim();
       const album = $('album').value.trim();
+      const title = $('title').value.trim();
       if (!url) { $('ytUrl').focus(); msg('Paste a YouTube link first.'); return; }
       if (!artist) { $('artist').classList.add('touched'); $('artist').focus(); msg('Type an artist name first.'); return; }
 
       const form = new FormData();
       form.append('url', url); form.append('artist', artist);
       if (album) form.append('album', album);
+      if (title) form.append('title', title);
       $('ytBtn').disabled = true;
       const d = await postForm(YT_API, form);
       $('ytBtn').disabled = false;
@@ -350,7 +448,8 @@
 
       msg('');
       $('ytUrl').value = '';
-      const it = { kind: 'yt', name: url, state: 'uploading', note: 'Starting…', percent: 0 };
+      $('title').value = '';
+      const it = { kind: 'yt', name: title || url, state: 'uploading', note: 'Starting…', percent: 0 };
       items.push(it); draw();
       follow(it, d.job);
     }
