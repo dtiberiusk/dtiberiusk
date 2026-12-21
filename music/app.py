@@ -13,12 +13,18 @@ The upload page (music/upload/index.html) uses three endpoints:
   POST /music/api/youtube           start saving a YouTube video's audio as an mp3
     url     (required)  a youtube.com / youtu.be / music.youtube.com link to ONE video
     artist, album, title  same as above (blank title = the video's title)
+    dest    (optional)  "library" (default): save into the music folder
+                        "device": don't touch the library; keep the mp3 for an hour so the browser can
+                                  download it from the address below (artist and album are optional)
     ->  {"ok": true, "job": "<id>"}
     The download runs in the background on the server (yt-dlp + ffmpeg), so the page polls:
 
   GET  /music/api/youtube/<id>
     ->  {"ok": true, "state": "queued" | "downloading" | "converting" | "done" | "error",
-         "percent": 0-100, "title": "...", "path": "Artist/Album/Title.mp3", "error": "..."}
+         "percent": 0-100, "title": "...", "path": "Artist/Album/Title.mp3", "error": "...",
+         "file": "/music/api/youtube/<id>/file"  (device downloads only, once done)}
+
+  GET  /music/api/youtube/<id>/file  ->  the mp3, as a download (device downloads only)
 
   If an artist or album folder already exists with different capitals ("the beatles" vs "The Beatles"),
   the existing folder is used, so the player doesn't show the same artist twice.
@@ -39,7 +45,7 @@ import unicodedata
 import uuid
 from urllib.parse import urlparse
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_file
 
 MUSIC_ROOT = os.environ.get("MUSIC_ROOT", "/mnt/media/Music")
 
@@ -179,6 +185,10 @@ MAX_MINUTES = 120                                                # skip anything
 PROGRESS = re.compile(r"^PROGRESS (\d+)/(\d+|NA)")
 
 jobs = {}                                                        # id -> dict, kept in memory for an hour
+DOWNLOADS = os.path.join(tempfile.gettempdir(), "musicapp-downloads")   # mp3s waiting to go to a device
+JOB_HOURS = 1
+shutil.rmtree(DOWNLOADS, ignore_errors=True)                     # leftovers from before a restart
+os.makedirs(DOWNLOADS, mode=0o700, exist_ok=True)
 jobs_lock = threading.Lock()
 slots = threading.Semaphore(2)                                   # at most 2 downloads at once
 
@@ -223,7 +233,7 @@ def last_error(lines):
     return "The download failed."
 
 
-def run_youtube(job_id, url, artist, album, title=""):
+def run_youtube(job_id, url, artist, album, title="", dest="library"):
     with slots:
         set_job(job_id, state="downloading")
         ytdlp = shutil.which("yt-dlp")
@@ -282,6 +292,18 @@ def run_youtube(job_id, url, artist, album, title=""):
             video_title = os.path.splitext(os.path.basename(src))[0]
             song = title or clean_name(video_title, 150) or "YouTube audio"
             set_job(job_id, title=video_title)
+
+            if dest == "device":
+                keep = os.path.join(DOWNLOADS, job_id + ".mp3")
+                try:
+                    shutil.move(src, keep)
+                except OSError:
+                    set_job(job_id, state="error", error="Couldn't keep the file on the server.")
+                    return
+                name = (f"{artist} - {song}" if artist else song)[:180] + ".mp3"
+                set_job(job_id, state="done", percent=100, keep=keep, filename=name)
+                return
+
             try:
                 out, target, shown = open_new_song(artist, album, song)
             except SaveError as e:
@@ -302,8 +324,9 @@ def youtube_start():
     url = video_url(request.form.get("url", ""))
     if not url:
         return fail("Paste a link to one YouTube video (youtube.com, youtu.be or music.youtube.com).")
+    dest = "device" if request.form.get("dest") == "device" else "library"
     artist = clean_name(request.form.get("artist", ""))
-    if not artist:
+    if not artist and dest == "library":
         return fail("Type an artist name.")
     album = clean_name(request.form.get("album", ""))
     title = clean_name(request.form.get("title", ""), 150)
@@ -311,13 +334,16 @@ def youtube_start():
     now = time.time()
     job_id = uuid.uuid4().hex
     with jobs_lock:
-        for old in [k for k, j in jobs.items() if now - j["created"] > 3600]:
+        for old in [k for k, j in jobs.items() if now - j["created"] > JOB_HOURS * 3600]:
+            if jobs[old].get("keep"):
+                remove_quietly(jobs[old]["keep"])
             del jobs[old]
         if sum(j["state"] in ("queued", "downloading", "converting") for j in jobs.values()) >= 10:
             return fail("Too many downloads are waiting. Try again in a few minutes.", 429)
-        jobs[job_id] = dict(created=now, state="queued", percent=0, title=None, path=None, error=None, url=url)
+        jobs[job_id] = dict(created=now, state="queued", percent=0, title=None, path=None, error=None, url=url,
+                            keep=None, filename=None)
 
-    threading.Thread(target=run_youtube, args=(job_id, url, artist, album, title), daemon=True).start()
+    threading.Thread(target=run_youtube, args=(job_id, url, artist, album, title, dest), daemon=True).start()
     return jsonify(ok=True, job=job_id)
 
 
@@ -327,7 +353,22 @@ def youtube_status(job_id):
         j = jobs.get(job_id)
         if not j:
             return fail("That download isn't known (the server may have restarted).", 404)
-        return jsonify(ok=True, **{k: j[k] for k in ("state", "percent", "title", "path", "error")})
+        reply = {k: j[k] for k in ("state", "percent", "title", "path", "error")}
+        if j.get("keep") and j["state"] == "done":
+            reply["file"] = f"/music/api/youtube/{job_id}/file"
+            reply["filename"] = j["filename"]
+        return jsonify(ok=True, **reply)
+
+
+@app.get("/music/api/youtube/<job_id>/file")
+def youtube_file(job_id):
+    with jobs_lock:
+        j = jobs.get(job_id)
+        keep = j and j.get("keep")
+        name = j and j.get("filename")
+    if not keep or not os.path.isfile(keep):
+        return fail("That file is gone (files are kept for an hour). Start the download again.", 404)
+    return send_file(keep, mimetype="audio/mpeg", as_attachment=True, download_name=name, max_age=0)
 
 
 if __name__ == "__main__":
