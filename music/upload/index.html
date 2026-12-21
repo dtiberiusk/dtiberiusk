@@ -61,6 +61,11 @@
     .yt { border-top: 0.15rem solid #1a2a5e; padding-top: 0.75rem; display: flex; flex-direction: column; gap: 0.4rem; }
     .yt .row { display: flex; gap: 0.4rem; }
     .yt input { flex: 1; min-width: 0; }
+    .yt .dest { display: flex; }
+    .yt .dest button { flex: 1; font-size: 0.85rem; padding: 0.35em 0.4em; }
+    .yt .dest button + button { border-left: 0; }
+    .yt .dest button.on { background: #1a2a5e; color: #EDE8D0; }
+    #songs .state a { color: #1a2a5e; font-weight: 700; }
     #songs .kind { font-size: 0.7rem; font-weight: 700; border: 1px solid #1a2a5e; padding: 0 0.3em; margin-right: 0.4em; }
 
     .list {
@@ -142,7 +147,11 @@
       <button id="uploadBtn" class="primary" disabled>Upload</button>
 
       <div class="yt">
-        <label class="field" for="ytUrl">Or from YouTube <span class="small">one video link; saved as an mp3 with the details above</span></label>
+        <label class="field" for="ytUrl">Or from YouTube <span class="small" id="ytHint">one video link; saved as an mp3 with the details above</span></label>
+        <div class="dest" role="radiogroup" aria-label="Where the mp3 goes">
+          <button type="button" id="destLib" class="on" role="radio" aria-checked="true">Add to library</button>
+          <button type="button" id="destDev" role="radio" aria-checked="false">Download to this device</button>
+        </div>
         <div class="row">
           <input type="text" id="ytUrl" placeholder="https://youtu.be/…" autocomplete="off" inputmode="url">
           <button id="ytBtn">Get mp3</button>
@@ -295,7 +304,13 @@
         name.append(it.name);
         const state = document.createElement('span');
         state.className = 'state';
-        state.textContent = it.state === 'done' ? '✓ ' + it.note : it.note;
+        if (it.fileUrl) {                       // a finished "download to this device" job
+          const a = document.createElement('a');
+          a.href = it.fileUrl; a.download = it.fileName || ''; a.textContent = '⤓ Save mp3';
+          state.append(a);
+        } else {
+          state.textContent = it.state === 'done' ? '✓ ' + it.note : it.note;
+        }
         const x = document.createElement('button');
         x.textContent = '×'; x.title = 'Remove';
         x.disabled = it.state === 'uploading';
@@ -416,6 +431,12 @@
         }
         if (!d.ok) { it.state = 'error'; it.note = d.error; draw(); return; }
         if (d.title && it.name.startsWith('http')) it.name = d.title;
+        if (d.state === 'done' && d.file) {     // ready for this device: start the download
+          it.state = 'done'; it.fileUrl = d.file; it.fileName = d.filename; it.name = d.filename || it.name; draw();
+          saveToDevice(d.file, d.filename);
+          msg(`Ready: ${d.filename}. If it didn't start, tap "Save mp3". It stays available for an hour.`);
+          return;
+        }
         if (d.state === 'done') {
           it.state = 'done'; it.note = 'Saved'; it.name = d.path || it.name; draw();
           msg(`Saved ${d.path}.`);
@@ -429,16 +450,42 @@
       }
     }
 
+    function saveToDevice(url, name) {
+      const a = document.createElement('a');
+      a.href = url; a.download = name || '';
+      document.body.append(a); a.click(); a.remove();
+    }
+
+    // Where YouTube mp3s go: the library on the server, or straight to this phone/computer
+    let dest = 'library';
+    try { if (localStorage.getItem('yt-dest') === 'device') dest = 'device'; } catch (e) {}
+    function setDest(d) {
+      dest = d;
+      try { localStorage.setItem('yt-dest', d); } catch (e) {}
+      $('destLib').classList.toggle('on', d === 'library');
+      $('destDev').classList.toggle('on', d === 'device');
+      $('destLib').setAttribute('aria-checked', String(d === 'library'));
+      $('destDev').setAttribute('aria-checked', String(d === 'device'));
+      $('ytHint').textContent = d === 'device'
+        ? "one video link; downloads to this device, not the library (artist is optional)"
+        : 'one video link; saved as an mp3 with the details above';
+      $('ytBtn').textContent = d === 'device' ? 'Download' : 'Get mp3';
+    }
+    $('destLib').onclick = () => setDest('library');
+    $('destDev').onclick = () => setDest('device');
+    setDest(dest);
+
     async function getYoutube() {
       const url = $('ytUrl').value.trim();
       const artist = $('artist').value.trim();
       const album = $('album').value.trim();
       const title = $('title').value.trim();
       if (!url) { $('ytUrl').focus(); msg('Paste a YouTube link first.'); return; }
-      if (!artist) { $('artist').classList.add('touched'); $('artist').focus(); msg('Type an artist name first.'); return; }
+      if (!artist && dest === 'library') { $('artist').classList.add('touched'); $('artist').focus(); msg('Type an artist name first.'); return; }
 
       const form = new FormData();
-      form.append('url', url); form.append('artist', artist);
+      form.append('url', url); form.append('dest', dest);
+      if (artist) form.append('artist', artist);
       if (album) form.append('album', album);
       if (title) form.append('title', title);
       $('ytBtn').disabled = true;
