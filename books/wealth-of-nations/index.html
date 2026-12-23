@@ -41,8 +41,9 @@ button { font:inherit; color:inherit; background:none; border:0; cursor:pointer;
 #read { flex:1 1 0; min-width:0; overflow-y:auto; overflow-anchor:none; font-family:"Literata",Georgia,serif; font-size:var(--size); line-height:1.65; color:var(--ink); background:var(--page); }
 #read:focus { outline:none; }
 .labels, .row { display:grid; grid-template-columns:1fr 1fr; max-width:80em; margin:0 auto; }
-.labels { position:sticky; top:0; z-index:2; background:var(--page); color:var(--navy); font-family:"Montserrat",sans-serif; font-size:var(--ui); font-weight:700; border-bottom:1px solid var(--rule); }
-.labels div { padding:.45rem 2rem; }
+.labels { position:sticky; top:0; z-index:2; background:var(--page); color:var(--navy); font-family:"Montserrat",sans-serif; font-weight:700; border-bottom:1px solid var(--rule); }
+/* The small size goes on the words, not the bar: the bar's width is in em and must match the rows */
+.labels div { padding:.45rem 2rem; font-size:var(--ui); }
 .row > div { padding:.55em 2rem; min-width:0; overflow-wrap:anywhere; }
 .row > div + div, .labels div + div { border-left:1px solid var(--rule); }
 .row:hover > div { background:var(--band); }
