@@ -9,6 +9,7 @@
 /* Builds on ../../style.css: same frame, same navy and cream. Only the text area scrolls. */
 :root { --navy:#1a2a5e; --cream:#EDE8D0; --tint:#e2dcc0; --rule:rgba(26,42,94,.28); --size:17px; --ui:max(13px,.85rem); }
 body { padding:0; font-size:var(--ui); min-width:0; }
+#toc, #read, .row pre { scrollbar-color:var(--navy) var(--tint); scrollbar-width:thin; }
 button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; padding:0; }
 :focus-visible { outline:3px solid var(--navy); outline-offset:2px; }
 
@@ -112,7 +113,7 @@ button { font:inherit; color:inherit; background:none; border:0; cursor:pointer;
 </div>
 <div class="main">
   <nav id="toc" aria-label="Contents"></nav>
-  <main id="read" tabindex="-1"></main>
+  <main id="read" tabindex="-1"><p class="msg">Loading…</p></main>
 </div>
 
 <script src="chapters/contents.js"></script>
